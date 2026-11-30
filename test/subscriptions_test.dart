@@ -289,6 +289,41 @@ void main() {
     expect(find.text('Spotify'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('muestra el saldo al elegir una cuenta digital', (tester) async {
+    final database = AppDatabase(NativeDatabase.memory());
+    final service = DatabaseService(database);
+    addTearDown(service.close);
+    final accountId = await service.crearCuentaDigital('Nequi');
+    await service.agregarIngreso(
+      monto: 250000,
+      fecha: DateTime(2026, 11, 11),
+      medio: MoneyMedium.digital,
+      cuentaDigitalId: accountId,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: Scaffold(body: SubscriptionsScreen(databaseService: service)),
+      ),
+    );
+    await _pumpUntilFound(
+      tester,
+      find.text('Todavía no tienes suscripciones.'),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('subscription-add')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Digital'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('digital-account-selector')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Nequi'), findsOneWidget);
+    expect(find.text(r'$ 250.000'), findsOneWidget);
+    expect(find.text('Sin cuenta asignada'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 Future<void> _pumpUntilFound(

@@ -193,6 +193,7 @@ class CommitmentsHubScreen extends StatefulWidget {
 class _CommitmentsHubScreenState extends State<CommitmentsHubScreen> {
   late Future<_CommitmentsData> _dataFuture;
   late final StreamSubscription<void> _financialChanges;
+  int _refreshGeneration = 0;
 
   @override
   void initState() {
@@ -201,7 +202,7 @@ class _CommitmentsHubScreenState extends State<CommitmentsHubScreen> {
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
         .listen((_) {
-          if (mounted) setState(() => _dataFuture = _load());
+          if (mounted) unawaited(_refresh());
         });
   }
 
@@ -228,8 +229,27 @@ class _CommitmentsHubScreenState extends State<CommitmentsHubScreen> {
     );
   }
 
+  Future<void> _refresh() async {
+    final generation = ++_refreshGeneration;
+    final request = _load();
+    try {
+      final data = await request;
+      if (!mounted || generation != _refreshGeneration) return;
+      final completedRequest = Future<_CommitmentsData>.value(data);
+      setState(() {
+        _dataFuture = completedRequest;
+      });
+    } catch (_) {
+      if (!mounted || generation != _refreshGeneration) return;
+      // Keep the failed future so FutureBuilder can render its existing error UI.
+      setState(() {
+        _dataFuture = request;
+      });
+    }
+  }
+
   void _retry() {
-    setState(() => _dataFuture = _load());
+    unawaited(_refresh());
   }
 
   @override
@@ -866,6 +886,7 @@ class MoreHubScreen extends StatefulWidget {
 class _MoreHubScreenState extends State<MoreHubScreen> {
   late Future<double> _savingsFuture;
   late final StreamSubscription<void> _financialChanges;
+  int _refreshGeneration = 0;
 
   @override
   void initState() {
@@ -874,11 +895,7 @@ class _MoreHubScreenState extends State<MoreHubScreen> {
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
         .listen((_) {
-          if (mounted) {
-            setState(
-              () => _savingsFuture = widget.databaseService.obtenerTotalAhorros(),
-            );
-          }
+          if (mounted) unawaited(_refresh());
         });
   }
 
@@ -886,6 +903,25 @@ class _MoreHubScreenState extends State<MoreHubScreen> {
   void dispose() {
     unawaited(_financialChanges.cancel());
     super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final generation = ++_refreshGeneration;
+    final request = widget.databaseService.obtenerTotalAhorros();
+    try {
+      final savings = await request;
+      if (!mounted || generation != _refreshGeneration) return;
+      final completedRequest = Future<double>.value(savings);
+      setState(() {
+        _savingsFuture = completedRequest;
+      });
+    } catch (_) {
+      if (!mounted || generation != _refreshGeneration) return;
+      // Keep the failed future so FutureBuilder can render its existing error UI.
+      setState(() {
+        _savingsFuture = request;
+      });
+    }
   }
 
   @override
@@ -953,6 +989,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
   late Future<_AccountsData> _accountsFuture;
   late final StreamSubscription<void> _financialChanges;
   String? _expandedAccount;
+  int _refreshGeneration = 0;
 
   @override
   void initState() {
@@ -961,7 +998,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
         .listen((_) {
-          if (mounted) setState(() => _accountsFuture = _load());
+          if (mounted) unawaited(_refresh());
         });
   }
 
@@ -997,8 +1034,27 @@ class _AccountsScreenState extends State<AccountsScreen> {
     );
   }
 
+  Future<void> _refresh() async {
+    final generation = ++_refreshGeneration;
+    final request = _load();
+    try {
+      final data = await request;
+      if (!mounted || generation != _refreshGeneration) return;
+      final completedRequest = Future<_AccountsData>.value(data);
+      setState(() {
+        _accountsFuture = completedRequest;
+      });
+    } catch (_) {
+      if (!mounted || generation != _refreshGeneration) return;
+      // Keep the failed future so FutureBuilder can render its existing error UI.
+      setState(() {
+        _accountsFuture = request;
+      });
+    }
+  }
+
   void _retry() {
-    setState(() => _accountsFuture = _load());
+    unawaited(_refresh());
   }
 
   @override

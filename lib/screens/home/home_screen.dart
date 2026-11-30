@@ -11,6 +11,7 @@ import '../../services/database_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/money_format.dart';
 import '../../utils/user_messages.dart';
+import '../../widgets/amount_preset_selector.dart';
 import '../../widgets/app_page_header.dart';
 import '../../widgets/cat_illustration.dart';
 import '../../widgets/month_navigator.dart';
@@ -899,6 +900,7 @@ class _IncomeFormSheetState extends State<_IncomeFormSheet> {
   @override
   void dispose() {
     _descriptionController.dispose();
+    _amountController.removeListener(_updateDistribution);
     _amountController.dispose();
     _installmentsController.dispose();
     for (final destination in _destinations) {
@@ -909,6 +911,35 @@ class _IncomeFormSheetState extends State<_IncomeFormSheet> {
 
   void _updateDistribution() {
     if (mounted) setState(() {});
+  }
+
+  double _remainingForDestination(_IncomeDestinationEditor destination) {
+    final currentAmount = tryParseMoney(destination.controller.text) ?? 0;
+    final remaining = _incomeAmount - _distributionTotal + currentAmount;
+    return remaining > 0 ? remaining : 0;
+  }
+
+  void _selectDestinationAmount(
+    _IncomeDestinationEditor destination,
+    _IncomeDestinationAmountOption option,
+  ) {
+    final remaining = _remainingForDestination(destination);
+    if (option != _IncomeDestinationAmountOption.custom && remaining <= 0) {
+      return;
+    }
+
+    setState(() {
+      destination.amountOption = option;
+      destination.controller.text = switch (option) {
+        _IncomeDestinationAmountOption.todo => formatAmount(remaining),
+        _IncomeDestinationAmountOption.half => formatAmount(_incomeAmount / 2),
+        _IncomeDestinationAmountOption.custom => '',
+      };
+    });
+
+    if (option == _IncomeDestinationAmountOption.custom) {
+      FocusScope.of(context).requestFocus(destination.amountFocusNode);
+    }
   }
 
   void _addDestination() {
@@ -925,8 +956,12 @@ class _IncomeFormSheetState extends State<_IncomeFormSheet> {
   }
 
   void _removeDestination(int index) {
+    late final _IncomeDestinationEditor removedDestination;
     setState(() {
-      _destinations.removeAt(index).dispose();
+      removedDestination = _destinations.removeAt(index);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      removedDestination.dispose();
     });
   }
 
@@ -1068,16 +1103,39 @@ class _IncomeFormSheetState extends State<_IncomeFormSheet> {
               ),
           ],
           const SizedBox(height: 10),
+          AmountPresetSelector<_IncomeDestinationAmountOption>(
+            options: [
+              for (final option in _IncomeDestinationAmountOption.values)
+                AmountPresetOption(
+                  key: ValueKey(
+                    'income-destination-option-$index-${option.name}',
+                  ),
+                  value: option,
+                  label: option.label,
+                  enabled:
+                      option == _IncomeDestinationAmountOption.custom ||
+                      _remainingForDestination(destination) > 0,
+                ),
+            ],
+            selected: destination.amountOption,
+            onSelected: (option) =>
+                _selectDestinationAmount(destination, option),
+          ),
+          const SizedBox(height: 10),
           TextFormField(
             key: ValueKey('income-destination-amount-$index'),
             controller: destination.controller,
+            focusNode: destination.amountFocusNode,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: const [ThousandsInputFormatter()],
             decoration: const InputDecoration(
               labelText: 'Importe para este destino',
               prefixText: r'$ ',
             ),
-            onChanged: (_) => _updateDistribution(),
+            onChanged: (_) => setState(
+              () => destination.amountOption =
+                  _IncomeDestinationAmountOption.custom,
+            ),
             validator: (value) {
               final amount = tryParseMoney(value);
               return amount == null || amount <= 0
@@ -1298,18 +1356,46 @@ class _IncomeFormSheetState extends State<_IncomeFormSheet> {
   }
 }
 
+enum _IncomeDestinationAmountOption {
+  todo('Todo'),
+  half('Mitad'),
+  custom('Otro monto');
+
+  const _IncomeDestinationAmountOption(this.label);
+
+  final String label;
+}
+
 class _IncomeDestinationEditor {
   _IncomeDestinationEditor({
     required this.medio,
     String monto = '',
     this.cuentaDigitalId,
-  }) : controller = TextEditingController(text: monto);
+    _IncomeDestinationAmountOption amountOption =
+        _IncomeDestinationAmountOption.custom,
+  }) : controller = TextEditingController(text: monto),
+       _amountOption = amountOption;
 
   final TextEditingController controller;
+  FocusNode? _amountFocusNode = FocusNode();
   MoneyMedium medio;
   int? cuentaDigitalId;
+  _IncomeDestinationAmountOption? _amountOption;
 
-  void dispose() => controller.dispose();
+  FocusNode get amountFocusNode => _amountFocusNode ??= FocusNode();
+
+  _IncomeDestinationAmountOption get amountOption =>
+      _amountOption ??= _IncomeDestinationAmountOption.custom;
+
+  set amountOption(_IncomeDestinationAmountOption value) {
+    _amountOption = value;
+  }
+
+  void dispose() {
+    controller.dispose();
+    _amountFocusNode?.dispose();
+    _amountFocusNode = null;
+  }
 }
 
 class _DashboardContent extends StatelessWidget {

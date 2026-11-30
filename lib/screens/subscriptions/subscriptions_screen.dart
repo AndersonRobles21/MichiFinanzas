@@ -93,7 +93,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
       backgroundColor: AppColors.surface,
       builder: (context) => _SubscriptionForm(
         subscription: subscription,
-        accounts: _digitalAccounts.map((item) => item.account).toList(),
+        accounts: _digitalAccounts,
       ),
     );
     if (draft == null || !mounted) return;
@@ -720,7 +720,7 @@ class _SubscriptionForm extends StatefulWidget {
   const _SubscriptionForm({required this.accounts, this.subscription});
 
   final Suscripcion? subscription;
-  final List<CuentasDigitale> accounts;
+  final List<DigitalAccountBalance> accounts;
 
   @override
   State<_SubscriptionForm> createState() => _SubscriptionFormState();
@@ -774,7 +774,9 @@ class _SubscriptionFormState extends State<_SubscriptionForm> {
   void _save() {
     if (!_formKey.currentState!.validate()) return;
     if (_medium == MoneyMedium.digital &&
-        !widget.accounts.any((account) => account.id == _digitalAccountId)) {
+        !widget.accounts.any(
+          (account) => account.account.id == _digitalAccountId,
+        )) {
       return;
     }
     final price = tryParseMoney(_priceController.text)!;
@@ -891,7 +893,8 @@ class _SubscriptionFormState extends State<_SubscriptionForm> {
                   onPressed:
                       _medium == MoneyMedium.digital &&
                           !widget.accounts.any(
-                            (account) => account.id == _digitalAccountId,
+                            (account) =>
+                                account.account.id == _digitalAccountId,
                           )
                       ? null
                       : _save,

@@ -220,8 +220,16 @@ class _FutureExpensesScreenState extends State<FutureExpensesScreen> {
     var selectedMedium = '';
     final selectedValue = await showDialog<String>(
       context: context,
+      useSafeArea: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 16,
+          ),
+          scrollable: true,
+          actionsOverflowDirection: VerticalDirection.down,
+          actionsOverflowButtonSpacing: 8,
           title: const Text('¿Liberar lo reservado?'),
           content: Column(
             mainAxisSize: MainAxisSize.min,

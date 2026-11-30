@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart'
     show
+        Icons,
         MaterialApp,
         Scaffold,
+        SegmentedButton,
         Scrollable,
         Size,
         SizedBox,
@@ -14,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:finanzas_app/database/app_database.dart';
 import 'package:finanzas_app/models/future_expense.dart';
+import 'package:finanzas_app/models/money_medium.dart';
 import 'package:finanzas_app/screens/future_expenses/future_expenses_screen.dart';
 import 'package:finanzas_app/screens/home/home_screen.dart';
 import 'package:finanzas_app/services/database_service.dart';
@@ -470,6 +473,69 @@ void main() {
     expect(await service.obtenerSaldoDisponible(), 0);
     expect(await service.obtenerIngresos(), hasLength(1));
     expect(await service.obtenerGastos(), isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('el diálogo de liberación se adapta a una pantalla pequeña', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final database = AppDatabase(NativeDatabase.memory());
+    final service = DatabaseService(database);
+    addTearDown(database.close);
+    final today = DateTime.now();
+    await service.agregarIngreso(monto: 500, fecha: today);
+    final planId = await service.crearPlanGastoFuturo(
+      nombre: 'Reserva compacta',
+      categoria: 'Transporte',
+      montoNecesario: 200,
+      montoPlaneado: 200,
+      frecuencia: FutureExpenseFrequency.once.storageValue,
+      fechaObjetivo: today.add(const Duration(days: 2)),
+    );
+    await service.registrarReservaGastoFuturo(
+      planId: planId,
+      monto: 200,
+      fecha: today,
+      operationId: 'compact-release-reserve',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: FutureExpensesScreen(databaseService: service)),
+      ),
+    );
+    final releaseButton = find.byKey(
+      ValueKey('future-expense-release-$planId'),
+    );
+    await _pumpUntilFound(tester, releaseButton);
+    await tester.ensureVisible(releaseButton);
+    await tester.tap(releaseButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('¿Liberar lo reservado?'), findsOneWidget);
+    expect(find.byType(SegmentedButton<String>), findsNothing);
+    expect(find.text('Sin clasificar'), findsOneWidget);
+    expect(find.text('Efectivo'), findsOneWidget);
+    expect(find.text('Digital'), findsOneWidget);
+    await tester.ensureVisible(find.text('Digital'));
+    await tester.tap(find.text('Digital'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check_circle), findsOneWidget);
+    await tester.tap(find.text('Liberar dinero'));
+    await tester.pumpAndSettle();
+
+    final movements = await service.obtenerMovimientosReservaGastoFuturo(
+      planId,
+    );
+    expect(
+      movements.map((movement) => movement.medio),
+      contains(MoneyMedium.digital.storageValue),
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

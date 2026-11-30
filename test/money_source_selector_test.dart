@@ -7,10 +7,88 @@ import 'package:finanzas_app/models/money_medium.dart';
 import 'package:finanzas_app/services/database_service.dart';
 import 'package:finanzas_app/theme/app_theme.dart';
 import 'package:finanzas_app/utils/money_format.dart';
+import 'package:finanzas_app/widgets/money_medium_selector.dart';
 import 'package:finanzas_app/widgets/money_source_selector.dart';
 import 'package:finanzas_app/widgets/transfer_money_dialog.dart';
 
 void main() {
+  testWidgets('muestra saldos reales y cero en el selector de cuentas', (
+    tester,
+  ) async {
+    final database = AppDatabase(NativeDatabase.memory());
+    final service = DatabaseService(database);
+    addTearDown(service.close);
+    final nequiId = await service.crearCuentaDigital('Nequi');
+    await service.crearCuentaDigital('Daviplata');
+    await service.agregarIngreso(
+      monto: 85000,
+      fecha: DateTime(2026, 11, 11),
+      medio: MoneyMedium.digital,
+      cuentaDigitalId: nequiId,
+    );
+    final accounts = await service.obtenerCuentasDigitales();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 320,
+              child: DigitalAccountSelector(
+                accounts: accounts,
+                selectedId: null,
+                onChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('digital-account-selector')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sin cuenta asignada'), findsOneWidget);
+    expect(find.text('Nequi'), findsOneWidget);
+    expect(find.text('Daviplata'), findsOneWidget);
+    expect(find.text(r'$ 85.000'), findsOneWidget);
+    expect(find.text(r'$ 0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('adapta el selector de medio a opciones verticales', (
+    tester,
+  ) async {
+    MoneyMedium? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: 280,
+                child: MoneyMediumSelector(
+                  selected: selected,
+                  title: 'Medio al que vuelve',
+                  allowUnclassified: true,
+                  onChanged: (medium) => setState(() => selected = medium),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(SegmentedButton<String>), findsNothing);
+    expect(find.text('Sin clasificar'), findsOneWidget);
+    expect(find.text('Efectivo'), findsOneWidget);
+    expect(find.text('Digital'), findsOneWidget);
+    await tester.tap(find.text('Digital'));
+    await tester.pumpAndSettle();
+    expect(selected, MoneyMedium.digital);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('muestra saldo y remanente actualizado por cuenta', (
     tester,
   ) async {

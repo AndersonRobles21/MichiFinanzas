@@ -9,6 +9,7 @@ import '../../services/database_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/money_format.dart';
 import '../../utils/user_messages.dart';
+import '../../widgets/amount_preset_selector.dart';
 import '../../widgets/app_page_header.dart';
 import '../../widgets/cat_illustration.dart';
 import '../../widgets/money_source_selector.dart';
@@ -876,30 +877,23 @@ class _PaymentFormSheetState extends State<_PaymentFormSheet> {
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ChoiceChip(
-                      label: const Text('Pagar cuota'),
-                      selected:
-                          _selectedOption == _PaymentAmountOption.installment,
-                      onSelected: (_) =>
-                          _selectAmount(_PaymentAmountOption.installment),
+                AmountPresetSelector<_PaymentAmountOption>(
+                  options: const [
+                    AmountPresetOption(
+                      value: _PaymentAmountOption.installment,
+                      label: 'Pagar cuota',
                     ),
-                    ChoiceChip(
-                      label: const Text('Pagar todo'),
-                      selected: _selectedOption == _PaymentAmountOption.payAll,
-                      onSelected: (_) =>
-                          _selectAmount(_PaymentAmountOption.payAll),
+                    AmountPresetOption(
+                      value: _PaymentAmountOption.payAll,
+                      label: 'Pagar todo',
                     ),
-                    ChoiceChip(
-                      label: const Text('Abonar otro valor'),
-                      selected: _selectedOption == _PaymentAmountOption.custom,
-                      onSelected: (_) =>
-                          _selectAmount(_PaymentAmountOption.custom),
+                    AmountPresetOption(
+                      value: _PaymentAmountOption.custom,
+                      label: 'Abonar otro valor',
                     ),
                   ],
+                  selected: _selectedOption,
+                  onSelected: _selectAmount,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(

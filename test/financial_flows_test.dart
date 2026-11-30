@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:flutter/material.dart'
     show
+        ChoiceChip,
         DropdownButtonFormField,
         FilledButton,
         ListView,
@@ -525,6 +526,153 @@ void main() {
       expect(await service.obtenerIngresos(), isEmpty);
       expect(await service.obtenerSaldoDisponible(), 0);
     });
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => service.close());
+  });
+
+  testWidgets('distribuye un ingreso con los atajos Todo, Mitad y Otro monto', (
+    tester,
+  ) async {
+    await _prepareTemporaryStorage(tester);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final database = AppDatabase(NativeDatabase.memory());
+    final service = DatabaseService(database);
+    await tester.runAsync(() => service.crearCuentaDigital('Nequi'));
+    await tester.runAsync(
+      () => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: IncomesScreen(databaseService: service)),
+        ),
+      ),
+    );
+    await _pumpUntilFound(tester, find.text('Ingresos registrados'));
+
+    final addButton = find.text('Registrar ingreso');
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await _pumpUntilFound(tester, addButton);
+    await tester.ensureVisible(addButton);
+    await tester.tap(addButton);
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('income-description')),
+    );
+    await tester.pumpAndSettle();
+    final firstCustom = find.byKey(
+      const ValueKey('income-destination-option-0-custom'),
+    );
+    expect(tester.widget<ChoiceChip>(firstCustom).selected, isTrue);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('income-description')),
+      'Ingreso distribuido',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('income-amount')),
+      '200000',
+    );
+    await tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    final firstHalf = find.byKey(
+      const ValueKey('income-destination-option-0-half'),
+    );
+    await tester.ensureVisible(firstHalf);
+    await tester.tap(firstHalf);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(firstHalf).selected, isTrue);
+    final addDestination = find.text('Agregar otro destino');
+    await tester.ensureVisible(addDestination);
+    await tester.tap(addDestination);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(addDestination);
+    await tester.tap(addDestination);
+    await tester.pumpAndSettle();
+    final removeLastDestination = find.byTooltip('Quitar destino').last;
+    await tester.ensureVisible(removeLastDestination);
+    await tester.tap(removeLastDestination);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final digitalAccount = find.byKey(
+      const ValueKey('income-destination-account-1'),
+    );
+    await tester.ensureVisible(digitalAccount);
+    await tester.tap(digitalAccount);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nequi').last);
+    await tester.pumpAndSettle();
+    final secondTodo = find.byKey(
+      const ValueKey('income-destination-option-1-todo'),
+    );
+    await tester.ensureVisible(secondTodo);
+    await tester.tap(secondTodo);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(secondTodo).selected, isTrue);
+    final secondCustom = find.byKey(
+      const ValueKey('income-destination-option-1-custom'),
+    );
+    await tester.tap(secondCustom);
+    await tester.pumpAndSettle();
+    final secondAmount = find.byKey(
+      const ValueKey('income-destination-amount-1'),
+    );
+    await tester.ensureVisible(secondAmount);
+    await tester.enterText(secondAmount, '100000');
+    await tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(secondCustom).selected, isTrue);
+    final secondHalf = find.byKey(
+      const ValueKey('income-destination-option-1-half'),
+    );
+    await tester.ensureVisible(secondHalf);
+    await tester.tap(secondHalf);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(secondHalf).selected, isTrue);
+
+    expect(
+      find.text('Total distribuido: ${formatMoney(200000)}'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('¡Todo listo! La distribución coincide con el ingreso.'),
+      findsOneWidget,
+    );
+
+    final save = find.text('Guardar ingreso');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    await _pumpUntilFound(tester, find.text('Ingreso distribuido'));
+
+    await tester.runAsync(() async {
+      final incomes = await service.obtenerIngresos();
+      expect(incomes, hasLength(1));
+      expect(incomes.single.monto, 200000);
+      final destinations = await service.obtenerDestinosIngreso(
+        incomes.single.id,
+      );
+      expect(destinations, hasLength(2));
+      expect(destinations.map((destination) => destination.monto), [
+        100000,
+        100000,
+      ]);
+      expect(destinations[0].medio, MoneyMedium.cash);
+      expect(destinations[1].medio, MoneyMedium.digital);
+      expect((await service.obtenerCuentasDigitales()).single.balance, 100000);
+      final balances = await service.obtenerSaldosPorMedio();
+      expect(balances.cash, 100000);
+      expect(balances.digital, 100000);
+      expect(balances.total, 200000);
+      expect(
+        await database.select(database.asignacionesDinero).get(),
+        hasLength(2),
+      );
+    });
+
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() => service.close());
