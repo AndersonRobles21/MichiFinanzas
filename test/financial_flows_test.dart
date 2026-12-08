@@ -1159,6 +1159,126 @@ void main() {
     },
   );
 
+  test('asocia entregas y devoluciones a cuentas digitales concretas', () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    final service = DatabaseService(database);
+    final date = DateTime(2026, 10, 15);
+    try {
+      final lendingAccountId = await service.crearCuentaDigital('Nequi');
+      final returnAccountId = await service.crearCuentaDigital('Bancolombia');
+      await service.agregarIngreso(
+        monto: 1000,
+        fecha: date,
+        medio: MoneyMedium.digital,
+        cuentaDigitalId: lendingAccountId,
+      );
+
+      final loanId = await service.registrarPrestamoTercero(
+        persona: 'María',
+        monto: 300,
+        fechaEntrega: date,
+        fechaDevolucionAcordada: date.add(const Duration(days: 30)),
+        operationId: 'loan-from-nequi',
+        medio: MoneyMedium.digital,
+        cuentaDigitalId: lendingAccountId,
+      );
+      final delivery = (await service.obtenerMovimientosPrestamo()).single;
+      expect(delivery.cuentaDigitalId, lendingAccountId);
+      expect((await service.obtenerCuentasDigitales()).first.balance, 700);
+      expect(await service.obtenerSaldoDisponible(), 700);
+
+      await service.registrarDevolucionPrestamo(
+        prestamoId: loanId,
+        monto: 100,
+        fecha: date.add(const Duration(days: 30)),
+        operationId: 'loan-return-to-bancolombia',
+        medio: MoneyMedium.digital,
+        cuentaDigitalId: returnAccountId,
+      );
+      final movements = await service.obtenerMovimientosPrestamo();
+      expect(
+        movements
+            .singleWhere(
+              (movement) =>
+                  movement.tipo == DatabaseService.devolucionPrestamo,
+            )
+            .cuentaDigitalId,
+        returnAccountId,
+      );
+      final balances = await service.obtenerCuentasDigitales();
+      expect(
+        balances
+            .singleWhere((account) => account.account.id == lendingAccountId)
+            .balance,
+        700,
+      );
+      expect(
+        balances
+            .singleWhere((account) => account.account.id == returnAccountId)
+            .balance,
+        100,
+      );
+      expect(await service.obtenerSaldoDisponible(), 800);
+      expect(await service.obtenerGastos(), isEmpty);
+    } finally {
+      await database.close();
+    }
+  });
+
+  test('elimina el préstamo y revierte sus entregas y devoluciones', () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    final service = DatabaseService(database);
+    final date = DateTime(2026, 10, 15);
+    try {
+      final lendingAccountId = await service.crearCuentaDigital('Nequi');
+      final returnAccountId = await service.crearCuentaDigital('Bancolombia');
+      await service.agregarIngreso(
+        monto: 1000,
+        fecha: date,
+        medio: MoneyMedium.digital,
+        cuentaDigitalId: lendingAccountId,
+      );
+      final loanId = await service.registrarPrestamoTercero(
+        persona: 'María',
+        monto: 400,
+        fechaEntrega: date,
+        fechaDevolucionAcordada: date.add(const Duration(days: 30)),
+        operationId: 'loan-delete-delivery',
+        medio: MoneyMedium.digital,
+        cuentaDigitalId: lendingAccountId,
+      );
+      await service.registrarDevolucionPrestamo(
+        prestamoId: loanId,
+        monto: 100,
+        fecha: date.add(const Duration(days: 10)),
+        operationId: 'loan-delete-return',
+        medio: MoneyMedium.digital,
+        cuentaDigitalId: returnAccountId,
+      );
+
+      expect(await service.eliminarPrestamoTercero(loanId), 1);
+      expect(await service.eliminarPrestamoTercero(loanId), 0);
+      expect(await service.obtenerPrestamosTerceros(), isEmpty);
+      expect(await service.obtenerMovimientosPrestamo(), isEmpty);
+      final accounts = await service.obtenerCuentasDigitales();
+      expect(
+        accounts
+            .singleWhere((account) => account.account.id == lendingAccountId)
+            .balance,
+        1000,
+      );
+      expect(
+        accounts
+            .singleWhere((account) => account.account.id == returnAccountId)
+            .balance,
+        0,
+      );
+      expect(await service.obtenerSaldoDisponible(), 1000);
+    } finally {
+      await database.close();
+    }
+  });
+
   testWidgets('revisa y confirma préstamos sin descontar al cancelar', (
     tester,
   ) async {
@@ -1170,8 +1290,13 @@ void main() {
     final database = AppDatabase(NativeDatabase.memory());
     final service = DatabaseService(database);
     addTearDown(database.close);
-    await service.agregarIngreso(monto: 1000, fecha: DateTime(2026, 10, 15));
-    await service.distribuirSaldoDisponible(efectivo: 1000, digital: 0);
+    final accountId = await service.crearCuentaDigital('Nequi');
+    await service.agregarIngreso(
+      monto: 1000,
+      fecha: DateTime(2026, 10, 15),
+      medio: MoneyMedium.digital,
+      cuentaDigitalId: accountId,
+    );
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(body: SavingsScreen(databaseService: service)),
@@ -1216,13 +1341,37 @@ void main() {
       find.byKey(const ValueKey('third-party-loan-amount')),
       '400',
     );
+    await tester.tap(find.byKey(ValueKey('money-source-account-$accountId')));
     await tester.tap(find.text('Revisar entrega'));
     await tester.pumpAndSettle();
     expect(find.text('Revisar entrega'), findsOneWidget);
     expect(find.text('Persona: María'), findsOneWidget);
     expect(find.text('Monto: ${formatMoney(400)}'), findsOneWidget);
+    expect(find.text('Origen del dinero: Nequi'), findsOneWidget);
     expect(find.textContaining('Fecha de entrega:'), findsOneWidget);
     expect(find.textContaining('Fecha límite de pago:'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('third-party-loan-edit')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextFormField>(
+        find.byKey(const ValueKey('third-party-loan-person')),
+      ).controller!.text,
+      'María',
+    );
+    expect(
+      tester.widget<TextFormField>(
+        find.byKey(const ValueKey('third-party-loan-amount')),
+      ).controller!.text,
+      '400',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('third-party-loan-amount')),
+      '350',
+    );
+    await tester.tap(find.text('Revisar entrega'));
+    await tester.pumpAndSettle();
+    expect(find.text('Monto: ${formatMoney(350)}'), findsOneWidget);
 
     await tester.tap(find.text('Cancelar'));
     await tester.pumpAndSettle();
@@ -1240,6 +1389,7 @@ void main() {
       find.byKey(const ValueKey('third-party-loan-amount')),
       '400',
     );
+    await tester.tap(find.byKey(ValueKey('money-source-account-$accountId')));
     await tester.tap(find.text('Revisar entrega'));
     await tester.pumpAndSettle();
     final confirmCenter = tester.getCenter(find.text('Confirmar entrega'));
@@ -1249,6 +1399,7 @@ void main() {
       tester,
       find.text('¡Listo! El préstamo quedó registrado.'),
     );
+    await _pumpUntilFound(tester, find.text('Origen: Nequi'));
 
     final loans = await service.obtenerPrestamosTerceros();
     final movements = await service.obtenerMovimientosPrestamo();
@@ -1258,7 +1409,36 @@ void main() {
     expect(movements, hasLength(1));
     expect(movements.single.tipo, DatabaseService.entregaPrestamo);
     expect(movements.single.monto, 400);
+    expect(movements.single.cuentaDigitalId, accountId);
+    expect(find.text('Origen: Nequi'), findsOneWidget);
+    expect((await service.obtenerCuentasDigitales()).single.balance, 600);
     expect(await service.obtenerSaldoDisponible(), 600);
+    expect(tester.takeException(), isNull);
+
+    final loanMenu = find.byKey(const ValueKey('third-party-loan-menu-1'));
+    await tester.ensureVisible(loanMenu);
+    await tester.tap(loanMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Eliminar préstamo'));
+    await tester.pumpAndSettle();
+    expect(find.text('¿Eliminar este préstamo?'), findsOneWidget);
+    await tester.tap(find.text('Conservar'));
+    await tester.pumpAndSettle();
+    expect(await service.obtenerPrestamosTerceros(), hasLength(1));
+
+    await tester.tap(loanMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Eliminar préstamo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Eliminar préstamo'));
+    await _pumpUntilFound(
+      tester,
+      find.text('Préstamo eliminado y saldo actualizado.'),
+    );
+    expect(await service.obtenerPrestamosTerceros(), isEmpty);
+    expect(await service.obtenerMovimientosPrestamo(), isEmpty);
+    expect((await service.obtenerCuentasDigitales()).single.balance, 1000);
+    expect(await service.obtenerSaldoDisponible(), 1000);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1341,7 +1521,7 @@ void main() {
   });
 
   test(
-    'conserva categorías guardadas y agrega defaults solo a settings nuevos',
+    'elimina categorías predeterminadas y conserva las personalizadas',
     () {
       const savedCategories = [
         'Comida',
@@ -1358,36 +1538,17 @@ void main() {
         'expenseCategories': savedCategories,
       });
 
-      const normalizedCategories = [
-        'Comidaaaa',
-        'Transporte',
-        'Mascotas',
-        'Comida para bichos',
-      ];
+      const normalizedCategories = ['Transporte', 'Mascotas'];
       expect(savedSettings.expenseCategories, normalizedCategories);
       expect(savedSettings.toJson()['expenseCategories'], normalizedCategories);
 
       final defaults = AppSettings.defaults().expenseCategories;
-      expect(
-        defaults,
-        containsAll([
-          'Comidaaaa',
-          'Comida para bichos',
-          'Transportes',
-          'Cineeeee',
-          'Compraaaas',
-          'Aceo Personal',
-          'Resivos xd',
-          'Otros',
-          AppSettingsService.subscriptionCategory,
-        ]),
-      );
-      expect(defaults, hasLength(9));
+      expect(defaults, isEmpty);
 
       final legacySettingsWithoutCategories = AppSettings.fromJson({
         'currencyCode': 'COP',
       });
-      expect(legacySettingsWithoutCategories.expenseCategories, defaults);
+      expect(legacySettingsWithoutCategories.expenseCategories, isEmpty);
 
       final savedEmptyCategories = AppSettings.fromJson({
         'currencyCode': 'COP',
@@ -1405,8 +1566,6 @@ void main() {
         '${directory.path}${Platform.pathSeparator}finanzas_app_settings.json',
       );
       const expected = [
-        'Comidaaaa',
-        'Comida para bichos',
         'Transporte personalizado',
         'Mascotas',
         AppSettingsService.subscriptionCategory,
@@ -1437,6 +1596,24 @@ void main() {
       expect(persisted['expenseCategories'], expected);
     },
   );
+
+  testWidgets('conserva una categoría nueva con nombre legado', (
+    tester,
+  ) async {
+    await _prepareTemporaryStorage(tester);
+    late AppSettings settings;
+    await tester.runAsync(() async {
+      await const AppSettingsService().save(
+        AppSettings.defaults().copyWith(expenseCategories: ['Otros']),
+      );
+      settings = await const AppSettingsService().load();
+    });
+
+    expect(
+      settings.expenseCategories,
+      ['Otros', AppSettingsService.subscriptionCategory],
+    );
+  });
 
   testWidgets(
     'acumula ingresos, vincula el préstamo y descuenta cada pago una vez',

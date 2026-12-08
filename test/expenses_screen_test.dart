@@ -1,23 +1,59 @@
+import 'dart:io';
+
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:flutter/material.dart'
-    show MaterialApp, Scrollable, Size, TextFormField;
+    show MaterialApp, Size, TextFormField;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:finanzas_app/database/app_database.dart';
 import 'package:finanzas_app/models/money_medium.dart';
 import 'package:finanzas_app/screens/expenses/expenses_screen.dart';
+import 'package:finanzas_app/services/app_settings_service.dart';
 import 'package:finanzas_app/services/database_service.dart';
 import 'package:finanzas_app/theme/app_theme.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('respeta el orden configurado al elegir una categoría', (
+    tester,
+  ) async {
+    final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
+    addTearDown(service.close);
+    await _prepareTemporaryStorage(tester);
+    await _saveExpenseCategories(tester, ['Zeta', 'Alfa', 'Beta']);
+    await service.agregarIngreso(monto: 100, fecha: DateTime.now());
+    await _mountExpensesScreen(tester, service: service);
+    await _pumpUntilFound(tester, find.byTooltip('Agregar gasto'));
+
+    await tester.tap(find.byTooltip('Agregar gasto'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('expense-category')));
+    await tester.pumpAndSettle();
+
+    final zeta = tester.getTopLeft(
+      find.byKey(const ValueKey('expense-category-option-Zeta')),
+    );
+    final alfa = tester.getTopLeft(
+      find.byKey(const ValueKey('expense-category-option-Alfa')),
+    );
+    final beta = tester.getTopLeft(
+      find.byKey(const ValueKey('expense-category-option-Beta')),
+    );
+    expect(zeta.dy, lessThan(alfa.dy));
+    expect(alfa.dy, lessThan(beta.dy));
+    _expectNoTestException(tester);
+  });
+
   testWidgets('valida, crea, muestra y elimina gastos en 360 px', (
     tester,
   ) async {
     final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
     addTearDown(service.close);
+    await _prepareTemporaryStorage(tester);
+    await _saveExpenseCategories(tester, ['Mercado', 'Mascotas']);
     await service.agregarIngreso(
       monto: 2000000,
       fecha: DateTime.now(),
@@ -65,12 +101,7 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('expense-category')));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Comidaaaa'),
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('Comidaaaa').last);
+    await tester.tap(find.text('Mercado').last);
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('expense-note')),
@@ -82,7 +113,7 @@ void main() {
 
     await _pumpUntilFound(tester, find.text('Compra mercado'));
     expect(find.text(r'$ 25,75'), findsNWidgets(2));
-    expect(find.text('Comidaaaa'), findsOneWidget);
+    expect(find.text('Mercado'), findsOneWidget);
     expect(find.text('Frutas y verduras'), findsOneWidget);
     expect(find.text('1'), findsNWidgets(2));
     _expectNoTestException(tester);
@@ -121,18 +152,13 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('expense-category')));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Comida para bichos'),
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('Comida para bichos').last);
+    await tester.tap(find.text('Mascotas').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Guardar cambios'));
     await tester.pumpAndSettle();
     await _pumpUntilFound(tester, find.text('Compra actualizada'));
     expect(find.text(r'$ 1.250.000'), findsNWidgets(2));
-    expect(find.text('Comida para bichos'), findsOneWidget);
+    expect(find.text('Mascotas'), findsOneWidget);
     expect(find.text('Compra mercado'), findsNothing);
 
     await tester.tap(find.byTooltip('Editar gasto'));
@@ -172,6 +198,8 @@ void main() {
   ) async {
     final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
     addTearDown(service.close);
+    await _prepareTemporaryStorage(tester);
+    await _saveExpenseCategories(tester, ['Mercado']);
     final date = DateTime.now();
     late int nequiId;
     late int bankId;
@@ -237,7 +265,7 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('expense-category')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Comidaaaa').last);
+    await tester.tap(find.text('Mercado').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('money-source-account-$nequiId')));
     await tester.tap(find.text('Guardar gasto'));
@@ -314,7 +342,70 @@ void main() {
     _expectNoTestException(tester);
   });
 
-  testWidgets('no revive alias de comida desde gastos históricos', (
+  testWidgets('respeta el orden configurado en los filtros de categorías', (
+    tester,
+  ) async {
+    final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
+    addTearDown(service.close);
+    await _prepareTemporaryStorage(tester);
+    await _saveExpenseCategories(tester, ['Beta', 'Zeta', 'Alfa']);
+    final now = DateTime.now();
+    await service.agregarGasto(
+      nombre: 'Compra Zeta',
+      monto: 70,
+      categoria: 'Zeta',
+      fecha: now,
+    );
+    await service.agregarGasto(
+      nombre: 'Compra Alfa',
+      monto: 35,
+      categoria: 'Alfa',
+      fecha: now,
+    );
+    await service.agregarGasto(
+      nombre: 'Compra Beta',
+      monto: 20,
+      categoria: 'Beta',
+      fecha: now,
+    );
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await _mountExpensesScreen(tester, service: service);
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('expense-category-filter-Zeta')),
+    );
+
+    final betaX = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('expense-category-filter-Beta')),
+        )
+        .dx;
+    final zetaX = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('expense-category-filter-Zeta')),
+        )
+        .dx;
+    final alfaX = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('expense-category-filter-Alfa')),
+        )
+        .dx;
+    expect(betaX, lessThan(zetaX));
+    expect(zetaX, lessThan(alfaX));
+    expect(
+      find.byKey(const ValueKey('expense-category-sort')),
+      findsNothing,
+    );
+    expect(find.text('Mayor gasto: Zeta'), findsOneWidget);
+    expect(find.text(r'$ 70'), findsOneWidget);
+    _expectNoTestException(tester);
+  });
+
+  testWidgets('no ofrece categorías históricas al registrar un gasto nuevo', (
     tester,
   ) async {
     final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
@@ -352,12 +443,20 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const ValueKey('expense-category-option-Comidaaaa')),
+      find.text(
+        'Aún no tienes categorías. Agrégalas en Configuración.',
+      ),
       findsOneWidget,
     );
     expect(
-      find.byKey(const ValueKey('expense-category-option-Comida para bichos')),
-      findsOneWidget,
+      find.byKey(const ValueKey('expense-category-option-Comidaaaa')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const ValueKey('expense-category-option-Comida para bichos'),
+      ),
+      findsNothing,
     );
     expect(
       find.byKey(const ValueKey('expense-category-option-Comida')),
@@ -377,14 +476,9 @@ void main() {
       ),
       findsNothing,
     );
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('expense-category-option-Mascotas')),
-      180,
-      scrollable: find.byType(Scrollable).last,
-    );
     expect(
       find.byKey(const ValueKey('expense-category-option-Mascotas')),
-      findsOneWidget,
+      findsNothing,
     );
     _expectNoTestException(tester);
   });
@@ -444,6 +538,45 @@ Future<void> _mountExpensesScreen(
       ),
     ),
   );
+}
+
+Future<void> _saveExpenseCategories(
+  WidgetTester tester,
+  List<String> categories,
+) async {
+  await tester.runAsync(
+    () => const AppSettingsService().save(
+      AppSettings.defaults().copyWith(expenseCategories: categories),
+    ),
+  );
+}
+
+Future<void> _prepareTemporaryStorage(WidgetTester tester) async {
+  late Directory directory;
+  await tester.runAsync(() async {
+    directory = await Directory.systemTemp.createTemp(
+      'finanzas_app_expenses_test_',
+    );
+  });
+  const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(pathProviderChannel, (call) async {
+        switch (call.method) {
+          case 'getApplicationDocumentsDirectory':
+          case 'getTemporaryDirectory':
+            return directory.path;
+          default:
+            throw MissingPluginException('Método no esperado: ${call.method}');
+        }
+      });
+
+  addTearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, null);
+    if (await directory.exists()) {
+      await tester.runAsync(() => directory.delete(recursive: true));
+    }
+  });
 }
 
 Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {

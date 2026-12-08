@@ -15,9 +15,14 @@ import '../../widgets/money_medium_selector.dart';
 import '../../widgets/money_source_selector.dart';
 
 class SubscriptionsScreen extends StatefulWidget {
-  const SubscriptionsScreen({super.key, required this.databaseService});
+  const SubscriptionsScreen({
+    super.key,
+    required this.databaseService,
+    this.isActive = true,
+  });
 
   final DatabaseService databaseService;
+  final bool isActive;
 
   @override
   State<SubscriptionsScreen> createState() => _SubscriptionsScreenState();
@@ -38,7 +43,17 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
     unawaited(_refreshSubscriptions());
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
-        .listen((_) => unawaited(_refreshSubscriptions()));
+        .listen((_) {
+          if (widget.isActive) unawaited(_refreshSubscriptions());
+        });
+  }
+
+  @override
+  void didUpdateWidget(covariant SubscriptionsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) {
+      unawaited(_refreshSubscriptions());
+    }
   }
 
   @override

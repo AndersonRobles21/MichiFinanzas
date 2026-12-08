@@ -195,8 +195,8 @@ void main() {
     expect(find.text('Apariencia'), findsNothing);
     expect(find.text('Presupuesto mensual'), findsNothing);
     expect(find.byKey(const ValueKey('settings-monthly-budget')), findsNothing);
-    expect(find.text('Comidaaaa'), findsOneWidget);
-    expect(find.text('Comida para bichos'), findsOneWidget);
+    expect(find.text('Comidaaaa'), findsNothing);
+    expect(find.text('Comida para bichos'), findsNothing);
     expect(find.text('Comida'), findsNothing);
 
     await tester.tap(find.byTooltip('Agregar categoría'));
@@ -217,16 +217,14 @@ void main() {
     await tester.tap(find.text('Quitar categoría'));
     await tester.pumpAndSettle();
     await _pumpUntilSettings(tester, (settings) {
-      return settings.expenseCategories.contains('Mascotas') &&
-          settings.expenseCategories.contains('Comidaaaa') &&
-          settings.expenseCategories.contains('Comida para bichos');
+      return !settings.expenseCategories.contains('Mascotas');
     });
     await _pumpUntilAbsent(
       tester,
       find.byKey(const ValueKey('settings-category-Mascotas')),
     );
-    expect(find.text('Comidaaaa'), findsOneWidget);
-    expect(find.text('Comida para bichos'), findsOneWidget);
+    expect(find.text('Comidaaaa'), findsNothing);
+    expect(find.text('Comida para bichos'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await _mountSettingsScreen(tester, service);
@@ -238,9 +236,116 @@ void main() {
     expect(find.text('Apariencia'), findsNothing);
     expect(find.text('Presupuesto mensual'), findsNothing);
     expect(find.text('Mascotas'), findsNothing);
-    expect(find.text('Comidaaaa'), findsOneWidget);
-    expect(find.text('Comida para bichos'), findsOneWidget);
+    expect(find.text('Comidaaaa'), findsNothing);
+    expect(find.text('Comida para bichos'), findsNothing);
     expect(find.byKey(const ValueKey('settings-monthly-budget')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => service.close());
+  });
+
+  testWidgets('reordena categorías y guarda el nuevo orden', (tester) async {
+    final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
+    await _prepareTemporaryStorage(tester);
+    await tester.runAsync(
+      () => const AppSettingsService().save(
+        AppSettings.defaults().copyWith(
+          expenseCategories: ['Mascotas', 'Transporte personal', 'Vivienda'],
+        ),
+      ),
+    );
+    _setMobileSize(tester);
+    await _mountSettingsScreen(tester, service);
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('settings-category-Transporte personal')),
+    );
+
+    final handle = find.byTooltip('Reordenar categoría Transporte personal');
+    await tester.ensureVisible(handle);
+    await tester.drag(handle, const Offset(0, -120));
+    await tester.pumpAndSettle();
+
+    await _pumpUntilSettings(tester, (settings) {
+      return settings.expenseCategories.indexOf('Transporte personal') == 0;
+    });
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _mountSettingsScreen(tester, service);
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('settings-category-Transporte personal')),
+    );
+    await tester.runAsync(() async {
+      final settings = await const AppSettingsService().load();
+      expect(settings.expenseCategories.first, 'Transporte personal');
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => service.close());
+  });
+
+  testWidgets('ordena categorías desde los botones visibles y guarda el orden', (
+    tester,
+  ) async {
+    final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
+    await _prepareTemporaryStorage(tester);
+    await tester.runAsync(() async {
+      await const AppSettingsService().save(
+        AppSettings.defaults().copyWith(
+          expenseCategories: ['Zeta', 'Alfa', 'Beta'],
+        ),
+      );
+      final now = DateTime.now();
+      await service.agregarIngreso(monto: 500, fecha: now);
+      await service.agregarGasto(
+        nombre: 'Gasto Zeta',
+        monto: 150,
+        categoria: 'Zeta',
+        fecha: now,
+      );
+      await service.agregarGasto(
+        nombre: 'Gasto Alfa',
+        monto: 100,
+        categoria: 'Alfa',
+        fecha: now,
+      );
+      await service.agregarGasto(
+        nombre: 'Gasto Beta',
+        monto: 50,
+        categoria: 'Beta',
+        fecha: now,
+      );
+    });
+    _setMobileSize(tester);
+    await _mountSettingsScreen(tester, service);
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('settings-sort-categories-alpha')),
+    );
+
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('settings-sort-categories-alpha')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('settings-sort-categories-alpha')),
+    );
+    await _pumpUntilSettings(
+      tester,
+      (settings) =>
+          settings.expenseCategories.take(3).join(',') == 'Alfa,Beta,Zeta',
+    );
+
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('settings-sort-categories-spending')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('settings-sort-categories-spending')),
+    );
+    await _pumpUntilSettings(
+      tester,
+      (settings) =>
+          settings.expenseCategories.take(3).join(',') == 'Zeta,Alfa,Beta',
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() => service.close());
@@ -256,7 +361,7 @@ void main() {
       await service.agregarGasto(
         nombre: 'Mercado',
         monto: 25,
-        categoria: 'Comida',
+        categoria: 'Mascotas',
         fecha: DateTime.now(),
       );
     });
@@ -264,8 +369,7 @@ void main() {
     await _mountSettingsScreen(tester, service);
     await _pumpUntilFound(tester, find.text('Usada en 1 gasto'));
 
-    expect(find.text('Comidaaaa'), findsOneWidget);
-    expect(find.text('Comida'), findsNothing);
+    expect(find.text('Mascotas'), findsOneWidget);
     expect(
       find.byTooltip('Esta categoría está en uso y no se puede quitar'),
       findsOneWidget,

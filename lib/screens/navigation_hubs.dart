@@ -19,12 +19,14 @@ class MovementsScreen extends StatefulWidget {
   const MovementsScreen({
     super.key,
     required this.databaseService,
+    this.isActive = true,
     required this.initialTab,
     required this.expenseRegisterRequestId,
     required this.incomeRegisterRequestId,
   });
 
   final DatabaseService databaseService;
+  final bool isActive;
   final int initialTab;
   final int expenseRegisterRequestId;
   final int incomeRegisterRequestId;
@@ -112,13 +114,13 @@ class _MovementsScreenState extends State<MovementsScreen>
                   ExpensesScreen(
                     key: const ValueKey('movements-expenses'),
                     databaseService: widget.databaseService,
-                    isActive: _currentTab == 0,
+                    isActive: widget.isActive && _currentTab == 0,
                     registerRequestId: widget.expenseRegisterRequestId,
                   ),
                   IncomesScreen(
                     key: const ValueKey('movements-incomes'),
                     databaseService: widget.databaseService,
-                    isActive: _currentTab == 1,
+                    isActive: widget.isActive && _currentTab == 1,
                     registerRequestId: widget.incomeRegisterRequestId,
                   ),
                 ],
@@ -174,6 +176,7 @@ class CommitmentsHubScreen extends StatefulWidget {
   const CommitmentsHubScreen({
     super.key,
     required this.databaseService,
+    this.isActive = true,
     required this.onSubscriptions,
     required this.onFutureExpenses,
     required this.onDebts,
@@ -181,6 +184,7 @@ class CommitmentsHubScreen extends StatefulWidget {
   });
 
   final DatabaseService databaseService;
+  final bool isActive;
   final VoidCallback onSubscriptions;
   final VoidCallback onFutureExpenses;
   final VoidCallback onDebts;
@@ -202,8 +206,14 @@ class _CommitmentsHubScreenState extends State<CommitmentsHubScreen> {
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
         .listen((_) {
-          if (mounted) unawaited(_refresh());
+          if (mounted && widget.isActive) unawaited(_refresh());
         });
+  }
+
+  @override
+  void didUpdateWidget(covariant CommitmentsHubScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) unawaited(_refresh());
   }
 
   @override
@@ -867,6 +877,7 @@ class MoreHubScreen extends StatefulWidget {
   const MoreHubScreen({
     super.key,
     required this.databaseService,
+    this.isActive = true,
     required this.onAccounts,
     required this.onStatistics,
     required this.onSavings,
@@ -874,6 +885,7 @@ class MoreHubScreen extends StatefulWidget {
   });
 
   final DatabaseService databaseService;
+  final bool isActive;
   final VoidCallback onAccounts;
   final VoidCallback onStatistics;
   final VoidCallback onSavings;
@@ -895,8 +907,14 @@ class _MoreHubScreenState extends State<MoreHubScreen> {
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
         .listen((_) {
-          if (mounted) unawaited(_refresh());
+          if (mounted && widget.isActive) unawaited(_refresh());
         });
+  }
+
+  @override
+  void didUpdateWidget(covariant MoreHubScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) unawaited(_refresh());
   }
 
   @override
@@ -973,11 +991,13 @@ class AccountsScreen extends StatefulWidget {
   const AccountsScreen({
     super.key,
     required this.databaseService,
+    this.isActive = true,
     required this.onTransfer,
     required this.onSettings,
   });
 
   final DatabaseService databaseService;
+  final bool isActive;
   final Future<void> Function() onTransfer;
   final VoidCallback onSettings;
 
@@ -998,8 +1018,14 @@ class _AccountsScreenState extends State<AccountsScreen> {
     _financialChanges = widget.databaseService
         .observarCambiosFinancieros()
         .listen((_) {
-          if (mounted) unawaited(_refresh());
+          if (mounted && widget.isActive) unawaited(_refresh());
         });
+  }
+
+  @override
+  void didUpdateWidget(covariant AccountsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) unawaited(_refresh());
   }
 
   @override

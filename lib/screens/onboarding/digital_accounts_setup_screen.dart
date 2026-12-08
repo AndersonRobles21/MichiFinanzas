@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/app_settings_service.dart';
 import '../../services/database_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/user_messages.dart';
@@ -14,7 +15,7 @@ class DigitalAccountsSetupScreen extends StatefulWidget {
   });
 
   final DatabaseService databaseService;
-  final Future<void> Function() onComplete;
+  final Future<void> Function(List<String> categories) onComplete;
   final VoidCallback onBack;
 
   @override
@@ -38,27 +39,49 @@ class _DigitalAccountsSetupScreenState
   ];
 
   final List<String> _selectedAccounts = [];
+  final List<String> _selectedCategories = [];
+  final TextEditingController _categoryController = TextEditingController();
   final Set<String> _existingAccounts = {};
   late Future<void> _loadFuture;
+  bool _showCategorySetup = false;
   bool _isSaving = false;
 
   @override
   void initState() {
     super.initState();
-    _loadFuture = _loadExistingAccounts();
+    _loadFuture = _loadExistingSetupData();
   }
 
-  Future<void> _loadExistingAccounts() async {
-    final accounts = await widget.databaseService.obtenerCuentasDigitales();
+  Future<void> _loadExistingSetupData() async {
+    final results = await Future.wait<Object>([
+      widget.databaseService.obtenerCuentasDigitales(),
+      const AppSettingsService().load(),
+    ]);
+    final accounts = results[0] as List<DigitalAccountBalance>;
+    final settings = results[1] as AppSettings;
     if (!mounted) return;
     setState(() {
       _existingAccounts.clear();
       _selectedAccounts.clear();
+      _selectedCategories.clear();
       for (final account in accounts) {
         _existingAccounts.add(_accountKey(account.account.nombre));
         _selectedAccounts.add(account.account.nombre);
       }
+      _selectedCategories.addAll(
+        settings.expenseCategories.where(
+          (category) =>
+              category.toLowerCase() !=
+                  AppSettingsService.subscriptionCategory.toLowerCase(),
+        ),
+      );
     });
+  }
+
+  @override
+  void dispose() {
+    _categoryController.dispose();
+    super.dispose();
   }
 
   bool _isSelected(String name) => _selectedAccounts.any(
@@ -123,8 +146,44 @@ class _DigitalAccountsSetupScreenState
     });
   }
 
+  void _addCategory() {
+    final category = AppSettingsService.normalizeCategory(
+      _categoryController.text.trim(),
+    );
+    if (category.isEmpty) {
+      _showMessage('Escribe un nombre para la categoría.');
+      return;
+    }
+    if (_selectedCategories.any(
+      (item) => item.toLowerCase() == category.toLowerCase(),
+    )) {
+      _showMessage('Ya agregaste una categoría con ese nombre.');
+      return;
+    }
+    setState(() {
+      _selectedCategories.add(category);
+      _categoryController.clear();
+    });
+  }
+
+  void _removeCategory(String category) {
+    setState(() => _selectedCategories.remove(category));
+  }
+
+  void _reorderCategories(int oldIndex, int newIndex) {
+    if (newIndex > oldIndex) newIndex--;
+    setState(() {
+      final category = _selectedCategories.removeAt(oldIndex);
+      _selectedCategories.insert(newIndex, category);
+    });
+  }
+
   Future<void> _completeSetup() async {
     if (_isSaving) return;
+    if (_selectedCategories.isEmpty) {
+      _showMessage('Agrega al menos una categoría para tus gastos.');
+      return;
+    }
     setState(() => _isSaving = true);
     try {
       final existing = await widget.databaseService.obtenerCuentasDigitales();
@@ -136,7 +195,7 @@ class _DigitalAccountsSetupScreenState
           await widget.databaseService.crearCuentaDigital(name);
         }
       }
-      await widget.onComplete();
+      await widget.onComplete(_selectedCategories);
     } catch (error, stackTrace) {
       logOperationFailure(
         error,
@@ -174,10 +233,10 @@ class _DigitalAccountsSetupScreenState
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('No pudimos cargar tus cuentas digitales.'),
+                    const Text('No pudimos cargar tus datos iniciales.'),
                     TextButton(
                       onPressed: () => setState(() {
-                        _loadFuture = _loadExistingAccounts();
+                        _loadFuture = _loadExistingSetupData();
                       }),
                       child: const Text('Intentar de nuevo'),
                     ),
@@ -210,8 +269,16 @@ class _DigitalAccountsSetupScreenState
                           Row(
                             children: [
                               IconButton(
-                                tooltip: 'Volver al paso 1',
-                                onPressed: widget.onBack,
+                                tooltip: _showCategorySetup
+                                    ? 'Volver a las cuentas'
+                                    : 'Volver al paso 1',
+                                onPressed: () {
+                                  if (_showCategorySetup) {
+                                    setState(() => _showCategorySetup = false);
+                                  } else {
+                                    widget.onBack();
+                                  }
+                                },
                                 icon: const Icon(Icons.arrow_back_rounded),
                               ),
                               const Spacer(),
@@ -228,7 +295,9 @@ class _DigitalAccountsSetupScreenState
                                     vertical: 5,
                                   ),
                                   child: Text(
-                                    'Paso 2 de 2',
+                                    _showCategorySetup
+                                        ? 'Paso 3 de 3'
+                                        : 'Paso 2 de 3',
                                     style: Theme.of(
                                       context,
                                     ).textTheme.bodySmall,
@@ -238,87 +307,199 @@ class _DigitalAccountsSetupScreenState
                             ],
                           ),
                           const SizedBox(height: 8),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
+                          if (_showCategorySetup) ...[
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '¿Qué categorías usas para tus gastos?',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall
+                                        ?.copyWith(fontSize: 25, height: 1.2),
+                                  ),
+                                ),
+                                const AnimatedCat(
+                                  asset: CatAssets.icono,
+                                  label: 'Gato de MichiFinanzas',
+                                  width: 44,
+                                  height: 42,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Agrega las categorías que quieras usar. Aparecerán en este orden al registrar un gasto.',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey(
+                                      'onboarding-category-name',
+                                    ),
+                                    controller: _categoryController,
+                                    textCapitalization:
+                                        TextCapitalization.sentences,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Nueva categoría',
+                                      hintText: 'Ej. Mercado',
+                                    ),
+                                    onSubmitted: (_) => _addCategory(),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                IconButton.filled(
+                                  key: const ValueKey(
+                                    'onboarding-add-category',
+                                  ),
+                                  tooltip: 'Agregar categoría',
+                                  onPressed: _isSaving ? null : _addCategory,
+                                  icon: const Icon(Icons.add_rounded),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            if (_selectedCategories.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Text(
-                                  '¿Qué cuentas digitales utilizas?',
-                                  style: Theme.of(context).textTheme.headlineSmall
-                                      ?.copyWith(fontSize: 25, height: 1.2),
+                                  'Agrega al menos una categoría para continuar.',
                                 ),
+                              )
+                            else
+                              ReorderableListView.builder(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                buildDefaultDragHandles: false,
+                                itemCount: _selectedCategories.length,
+                                onReorder: _reorderCategories,
+                                itemBuilder: (context, index) {
+                                  final category =
+                                      _selectedCategories[index];
+                                  return ListTile(
+                                    key: ValueKey(
+                                      'onboarding-category-$category',
+                                    ),
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(category),
+                                    leading: ReorderableDragStartListener(
+                                      index: index,
+                                      child: const Icon(
+                                        Icons.drag_handle_rounded,
+                                      ),
+                                    ),
+                                    trailing: IconButton(
+                                      tooltip: 'Quitar categoría $category',
+                                      onPressed: _isSaving
+                                          ? null
+                                          : () => _removeCategory(category),
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                      ),
+                                    ),
+                                  );
+                                },
                               ),
-                              const AnimatedCat(
-                                asset: CatAssets.icono,
-                                label: 'Gato de MichiFinanzas',
-                                width: 44,
-                                height: 42,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Elige las que usas. No registraremos saldos ni movimientos.',
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            'Bancos y billeteras',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 12),
-                          GridView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: _suggestedAccounts.length,
-                            gridDelegate:
-                                const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 2,
-                                  mainAxisSpacing: 10,
-                                  crossAxisSpacing: 10,
-                                  mainAxisExtent: 56,
+                          ] else ...[
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '¿Qué cuentas digitales utilizas?',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall
+                                        ?.copyWith(fontSize: 25, height: 1.2),
+                                  ),
                                 ),
-                            itemBuilder: (context, index) {
-                              final name = _suggestedAccounts[index];
-                              final selected = _isSelected(name);
-                              final bank = const {
-                                'Bancolombia',
-                                'Davivienda',
-                                'BBVA',
-                              }.contains(name);
-                              return _OnboardingAccountTile(
-                                key: ValueKey('onboarding-account-$name'),
-                                name: name,
-                                selected: selected,
-                                icon: bank
-                                    ? Icons.account_balance_outlined
-                                    : Icons.account_balance_wallet_outlined,
-                                onTap: _isExisting(name)
-                                    ? null
-                                    : () => _toggleSuggested(name, !selected),
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 20),
-                          OutlinedButton.icon(
-                            key: const ValueKey('onboarding-add-custom'),
-                            onPressed: _isSaving ? null : _addCustomAccount,
-                            icon: const Icon(Icons.add_rounded),
-                            label: const Text('Agregar cuenta personalizada'),
-                          ),
-                          const SizedBox(height: AppSpacing.section),
-                          _SelectedAccountsPanel(
-                            accounts: _selectedAccounts,
-                            isExisting: _isExisting,
-                            onEdit: _editAccount,
-                            onRemove: _removeAccount,
-                          ),
+                                const AnimatedCat(
+                                  asset: CatAssets.icono,
+                                  label: 'Gato de MichiFinanzas',
+                                  width: 44,
+                                  height: 42,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Elige las que usas. No registraremos saldos ni movimientos.',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              'Bancos y billeteras',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 12),
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: _suggestedAccounts.length,
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 2,
+                                    mainAxisSpacing: 10,
+                                    crossAxisSpacing: 10,
+                                    mainAxisExtent: 56,
+                                  ),
+                              itemBuilder: (context, index) {
+                                final name = _suggestedAccounts[index];
+                                final selected = _isSelected(name);
+                                final bank = const {
+                                  'Bancolombia',
+                                  'Davivienda',
+                                  'BBVA',
+                                }.contains(name);
+                                return _OnboardingAccountTile(
+                                  key: ValueKey('onboarding-account-$name'),
+                                  name: name,
+                                  selected: selected,
+                                  icon: bank
+                                      ? Icons.account_balance_outlined
+                                      : Icons.account_balance_wallet_outlined,
+                                  onTap: _isExisting(name)
+                                      ? null
+                                      : () =>
+                                            _toggleSuggested(name, !selected),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 20),
+                            OutlinedButton.icon(
+                              key: const ValueKey('onboarding-add-custom'),
+                              onPressed: _isSaving ? null : _addCustomAccount,
+                              icon: const Icon(Icons.add_rounded),
+                              label: const Text('Agregar cuenta personalizada'),
+                            ),
+                            const SizedBox(height: AppSpacing.section),
+                            _SelectedAccountsPanel(
+                              accounts: _selectedAccounts,
+                              isExisting: _isExisting,
+                              onEdit: _editAccount,
+                              onRemove: _removeAccount,
+                            ),
+                          ],
                           const SizedBox(height: AppSpacing.section),
                           SizedBox(
                             width: double.infinity,
                             child: FilledButton(
-                              key: const ValueKey('onboarding-confirm'),
-                              onPressed: _isSaving ? null : _completeSetup,
+                              key: ValueKey(
+                                _showCategorySetup
+                                    ? 'onboarding-confirm'
+                                    : 'onboarding-next-categories',
+                              ),
+                              onPressed: _isSaving
+                                  ? null
+                                  : _showCategorySetup
+                                  ? _completeSetup
+                                  : () => setState(
+                                      () => _showCategorySetup = true,
+                                    ),
                               child: _isSaving
                                   ? const SizedBox(
                                       width: 20,
@@ -328,13 +509,16 @@ class _DigitalAccountsSetupScreenState
                                       ),
                                     )
                                   : Text(
-                                      _selectedAccounts.isEmpty
+                                      _showCategorySetup
+                                          ? 'Confirmar y continuar'
+                                          : _selectedAccounts.isEmpty
                                           ? 'Continuar sin cuentas'
-                                          : 'Confirmar y continuar',
+                                          : 'Continuar a categorías',
                                     ),
                             ),
                           ),
-                          if (_selectedAccounts.isEmpty) ...[
+                          if (!_showCategorySetup &&
+                              _selectedAccounts.isEmpty) ...[
                             const SizedBox(height: 8),
                             Center(
                               child: Text(

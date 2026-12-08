@@ -96,42 +96,46 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Future<_ExpensesData> _loadExpenses() async {
-    try {
-      _settings = await const AppSettingsService().load();
-    } catch (error, stackTrace) {
-      logOperationFailure(
-        error,
-        stackTrace,
-        operation: 'cargar categorías de gastos',
-      );
-    }
-    final expenses = await runWithLoggedErrors(
-      'cargar gastos',
-      _databaseService.obtenerGastos,
+    final settingsFuture = const AppSettingsService().load().then<AppSettings>(
+      (settings) {
+        _settings = settings;
+        return settings;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        logOperationFailure(
+          error,
+          stackTrace,
+          operation: 'cargar categorías de gastos',
+        );
+        return _settings;
+      },
     );
-    final sortedExpenses = _sortExpenses(expenses);
     final results = await Future.wait<Object>([
+      runWithLoggedErrors('cargar gastos', _databaseService.obtenerGastos),
       _databaseService.obtenerTodosLosPagosDeuda(),
       _databaseService.obtenerDeudas(),
       _databaseService.obtenerCuentasDigitales(),
       _databaseService.obtenerSaldosPorMedio(),
       _databaseService.obtenerGastosCreditoIds(),
     ]);
-    final digitalAccounts = results[2] as List<DigitalAccountBalance>;
-    final balances = results[3] as AvailableBalanceBreakdown;
+    await settingsFuture;
+    final expenses = results[0] as List<Gasto>;
+    final sortedExpenses = _sortExpenses(expenses);
+    final digitalAccounts = results[3] as List<DigitalAccountBalance>;
+    final balances = results[4] as AvailableBalanceBreakdown;
     final expensesWithPayments = sortedExpenses
         .map((expense) => expense.pagoDeudaId)
         .whereType<int>()
         .toSet();
     final data = _ExpensesData(
       expenses: sortedExpenses,
-      debtPayments: (results[0] as List<PagosDeudaData>)
+      debtPayments: (results[1] as List<PagosDeudaData>)
           .where((payment) => !expensesWithPayments.contains(payment.id))
           .toList(),
-      debts: results[1] as List<Deuda>,
+      debts: results[2] as List<Deuda>,
       digitalAccounts: digitalAccounts,
       balances: balances,
-      creditExpenseIds: results[4] as Set<int>,
+      creditExpenseIds: results[5] as Set<int>,
     );
     final digitalAccountsTotal = digitalAccounts.fold<double>(
       0,
@@ -158,12 +162,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   Future<void> _addExpense() async {
     final existingExpenses = _loadedExpenses;
     if (existingExpenses == null) return;
-    final categories = {
-      ...AppSettingsService.normalizeCategories(_settings.expenseCategories),
-      ...existingExpenses.map(
-        (expense) => AppSettingsService.normalizeCategory(expense.categoria),
-      ),
-    }.toList();
+    final categories = AppSettingsService.selectableExpenseCategories(
+      _settings.expenseCategories,
+    );
     final draft = await showModalBottomSheet<_ExpenseDraft>(
       context: context,
       isScrollControlled: true,
@@ -188,10 +189,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         medio: draft.medio,
         cuentaDigitalId: draft.digitalAccountId,
       );
-      final expenses = _sortExpenses(await _databaseService.obtenerGastos());
       if (!mounted) return;
       setState(() {
-        _loadedExpenses = expenses;
         _expensesFuture = _loadExpenses();
       });
       _showMessage('¡Listo! Otro movimiento bajo control 🐱', isSuccess: true);
@@ -205,12 +204,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Future<void> _editExpense(Gasto expense) async {
-    final categories = {
-      ...AppSettingsService.normalizeCategories(_settings.expenseCategories),
-      ...?_loadedExpenses?.map(
-        (item) => AppSettingsService.normalizeCategory(item.categoria),
-      ),
-    }.toList();
+    final categories = AppSettingsService.selectableExpenseCategories(
+      _settings.expenseCategories,
+    );
+    final expenseCategory = AppSettingsService.normalizeCategory(
+      expense.categoria,
+    );
+    if (!categories.any(
+      (category) => category.toLowerCase() == expenseCategory.toLowerCase(),
+    )) {
+      categories.add(expenseCategory);
+    }
     final draft = await showModalBottomSheet<_ExpenseDraft>(
       context: context,
       isScrollControlled: true,
@@ -237,10 +241,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         medio: draft.medio,
         cuentaDigitalId: draft.digitalAccountId,
       );
-      final expenses = _sortExpenses(await _databaseService.obtenerGastos());
       if (!mounted) return;
       setState(() {
-        _loadedExpenses = expenses;
         _expensesFuture = _loadExpenses();
       });
       _showMessage('Cambios guardados.', isSuccess: true);
@@ -360,7 +362,28 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     ifAbsent: () => expense.monto,
                   );
                 }
+                final configuredCategoryOrder = {
+                  for (
+                    var index = 0;
+                    index < _settings.expenseCategories.length;
+                    index++
+                  )
+                    _settings.expenseCategories[index].toLowerCase(): index,
+                };
                 final categories = categoryTotals.entries.toList()
+                  ..sort((first, second) {
+                    final firstOrder = configuredCategoryOrder[first.key
+                        .toLowerCase()];
+                    final secondOrder = configuredCategoryOrder[second.key
+                        .toLowerCase()];
+                    if (firstOrder != null && secondOrder != null) {
+                      return firstOrder.compareTo(secondOrder);
+                    }
+                    if (firstOrder != null) return -1;
+                    if (secondOrder != null) return 1;
+                    return second.value.compareTo(first.value);
+                  });
+                final categoriesBySpending = categoryTotals.entries.toList()
                   ..sort((first, second) => second.value.compareTo(first.value));
                 final history = <_ExpenseHistoryEntry>[
                   for (final expense in expensesThisMonth)
@@ -419,7 +442,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           _MonthlySummary(
                             total: monthlyTotal,
                             count: monthlyCount,
-                              categories: categories,
+                            categories: categoriesBySpending,
                           ),
                             if (categories.isNotEmpty) ...[
                               const SizedBox(height: 12),
@@ -436,6 +459,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                     ),
                                     for (final category in categories)
                                       _ExpenseCategoryFilter(
+                                        key: ValueKey(
+                                          'expense-category-filter-${category.key}',
+                                        ),
                                         label: category.key,
                                         selected:
                                             _selectedCategory == category.key,
@@ -814,21 +840,29 @@ class _ExpenseFormSheetState extends State<_ExpenseFormSheet> {
                                       ).textTheme.titleLarge,
                                     ),
                                   ),
-                                  for (final category in widget.categories)
-                                    ListTile(
-                                      key: ValueKey(
-                                        'expense-category-option-$category',
+                                  if (widget.categories.isEmpty)
+                                    const Padding(
+                                      padding: EdgeInsets.all(8),
+                                      child: Text(
+                                        'Aún no tienes categorías. Agrégalas en Configuración.',
                                       ),
-                                      title: Text(category),
-                                      trailing: _category == category
-                                          ? Icon(
-                                              Icons.check_rounded,
-                                              color: AppColors.primary,
-                                            )
-                                          : null,
-                                      onTap: () =>
-                                          Navigator.pop(context, category),
-                                    ),
+                                    )
+                                  else
+                                    for (final category in widget.categories)
+                                      ListTile(
+                                        key: ValueKey(
+                                          'expense-category-option-$category',
+                                        ),
+                                        title: Text(category),
+                                        trailing: _category == category
+                                            ? Icon(
+                                                Icons.check_rounded,
+                                                color: AppColors.primary,
+                                              )
+                                            : null,
+                                        onTap: () =>
+                                            Navigator.pop(context, category),
+                                      ),
                                 ],
                               ),
                             ),
@@ -955,6 +989,33 @@ class _MonthlySummary extends StatelessWidget {
           ),
           if (categories.isNotEmpty && total > 0) ...[
             const SizedBox(height: 12),
+            Row(
+              children: [
+                Icon(
+                  Icons.trending_up_rounded,
+                  size: 18,
+                  color: AppColors.negative,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Mayor gasto: ${categories.first.key}',
+                    key: const ValueKey('expense-highest-category'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _formatMoney(categories.first.value),
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    color: AppColors.negative,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(AppRadii.pill),
               child: SizedBox(
@@ -1016,6 +1077,7 @@ class _MonthlySummary extends StatelessWidget {
 
 class _ExpenseCategoryFilter extends StatelessWidget {
   const _ExpenseCategoryFilter({
+    super.key,
     required this.label,
     required this.selected,
     required this.onTap,

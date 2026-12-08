@@ -16,9 +16,15 @@ import '../../widgets/app_page_header.dart';
 import '../../widgets/cat_illustration.dart';
 
 class CreditsScreen extends StatefulWidget {
-  const CreditsScreen({super.key, this.databaseService, this.onViewDebts});
+  const CreditsScreen({
+    super.key,
+    this.databaseService,
+    this.isActive = true,
+    this.onViewDebts,
+  });
 
   final DatabaseService? databaseService;
+  final bool isActive;
   final ValueChanged<int>? onViewDebts;
 
   @override
@@ -36,6 +42,14 @@ class _CreditsScreenState extends State<CreditsScreen> {
     _ownsDatabaseService = widget.databaseService == null;
     _databaseService = widget.databaseService ?? DatabaseService(AppDatabase());
     _entitiesFuture = _loadEntities();
+  }
+
+  @override
+  void didUpdateWidget(covariant CreditsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) {
+      _entitiesFuture = _loadEntities();
+    }
   }
 
   Future<List<CreditEntitySummary>> _loadEntities() => runWithLoggedErrors(
@@ -304,7 +318,9 @@ class _CreditEntityDetailScreenState extends State<CreditEntityDetailScreen> {
       useSafeArea: true,
       backgroundColor: AppColors.surface,
       builder: (context) => _CreditPurchaseFormSheet(
-        categories: settings.expenseCategories,
+        categories: AppSettingsService.selectableExpenseCategories(
+          settings.expenseCategories,
+        ),
         available: summary.cupoDisponible,
       ),
     );

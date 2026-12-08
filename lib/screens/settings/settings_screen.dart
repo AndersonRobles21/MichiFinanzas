@@ -48,7 +48,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _databaseService = widget.databaseService ?? DatabaseService(AppDatabase());
     if (widget.isActive) _settingsFuture = _loadSettings();
     _financialChanges = _databaseService.observarCambiosFinancieros().listen(
-      (_) => unawaited(_refreshAfterMovement()),
+      (_) {
+        if (widget.isActive) unawaited(_refreshAfterMovement());
+      },
     );
   }
 
@@ -70,32 +72,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<_SettingsData> _loadSettings() async {
     return runWithLoggedErrors('cargar ajustes y categorías', () async {
-      final settings = await const AppSettingsService().load();
+      final results = await Future.wait<Object>([
+        const AppSettingsService().load(),
+        _databaseService.obtenerGastos(),
+        _databaseService.obtenerCuentasDigitales(),
+        _databaseService.obtenerTransferencias(),
+      ]);
+      final settings = results[0] as AppSettings;
       _userNameController.text = settings.userName;
-      final expenses = await _databaseService.obtenerGastos();
-      final accounts = await _databaseService.obtenerCuentasDigitales();
-      final transfers = await _databaseService.obtenerTransferencias();
+      final expenses = results[1] as List<Gasto>;
       final usageCount = <String, int>{};
+      final categorySpending = <String, double>{};
       for (final expense in expenses) {
         final category = AppSettingsService.normalizeCategory(
           expense.categoria,
         );
         usageCount.update(category, (count) => count + 1, ifAbsent: () => 1);
+        categorySpending.update(
+          category,
+          (total) => total + expense.monto,
+          ifAbsent: () => expense.monto,
+        );
       }
-      final categories = <String>{
-        ...settings.expenseCategories,
-        ...usageCount.keys,
-      }.toList();
+      final categories = _categoriesForSettings(settings, usageCount);
       final data = _SettingsData(
         settings: settings,
         categories: categories,
         categoryUsage: usageCount,
-        accounts: accounts,
-        transfers: transfers,
+        categorySpending: categorySpending,
+        accounts: results[2] as List<DigitalAccountBalance>,
+        transfers: results[3] as List<TransferenciasDineroData>,
       );
       _loadedData = data;
       return data;
     });
+  }
+
+  List<String> _categoriesForSettings(
+    AppSettings settings,
+    Map<String, int> categoryUsage,
+  ) {
+    final categories = AppSettingsService.selectableExpenseCategories(
+      settings.expenseCategories,
+    );
+    for (final category in categoryUsage.keys) {
+      if (AppSettingsService.isLegacyDefaultCategory(category) ||
+          category.trim().toLowerCase() ==
+              AppSettingsService.subscriptionCategory.toLowerCase()) {
+        continue;
+      }
+      if (!categories.any(
+        (existing) => existing.toLowerCase() == category.toLowerCase(),
+      )) {
+        categories.add(category);
+      }
+    }
+    return categories;
   }
 
   Future<void> _saveUserName(AppSettings settings) async {
@@ -135,11 +167,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final categoryUsage = _loadedData?.categoryUsage ?? const <String, int>{};
       final updatedData = _SettingsData(
         settings: settings,
-        categories: {
-          ...settings.expenseCategories,
-          ...categoryUsage.keys,
-        }.toList(),
+        categories: _categoriesForSettings(settings, categoryUsage),
         categoryUsage: categoryUsage,
+        categorySpending:
+            _loadedData?.categorySpending ?? const <String, double>{},
         accounts: _loadedData?.accounts ?? const [],
         transfers: _loadedData?.transfers ?? const [],
       );
@@ -166,6 +197,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  Future<void> _reorderCategories(
+    AppSettings settings,
+    List<String> categories,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    if (_isSaving || oldIndex == newIndex) return;
+    if (newIndex > oldIndex) newIndex--;
+    final reordered = categories.toList();
+    final category = reordered.removeAt(oldIndex);
+    reordered.insert(newIndex, category);
+    await _saveSettings(
+      settings.copyWith(expenseCategories: reordered),
+      'Orden de categorías actualizado.',
+    );
+  }
+
+  Future<void> _sortCategories(
+    AppSettings settings,
+    List<String> categories,
+    Map<String, double> categorySpending, {
+    required bool bySpending,
+  }) async {
+    if (_isSaving) return;
+    final sorted = categories.toList()
+      ..sort((first, second) {
+        if (bySpending) {
+          final spendingOrder = (categorySpending[second] ?? 0).compareTo(
+            categorySpending[first] ?? 0,
+          );
+          if (spendingOrder != 0) return spendingOrder;
+        }
+        return first.toLowerCase().compareTo(second.toLowerCase());
+      });
+    await _saveSettings(
+      settings.copyWith(expenseCategories: sorted),
+      bySpending
+          ? 'Categorías ordenadas por mayor gasto.'
+          : 'Categorías ordenadas de A a Z.',
+    );
   }
 
   Future<void> _addCategory(AppSettings settings) async {
@@ -373,19 +446,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _refreshSettingsData() async {
-    final accounts = await _databaseService.obtenerCuentasDigitales();
-    final transfers = await _databaseService.obtenerTransferencias();
+    final results = await Future.wait<Object>([
+      _databaseService.obtenerGastos(),
+      _databaseService.obtenerCuentasDigitales(),
+      _databaseService.obtenerTransferencias(),
+    ]);
     final old = _loadedData;
     if (old == null || !mounted) return;
+    final categoryUsage = <String, int>{};
+    final categorySpending = <String, double>{};
+    for (final expense in results[0] as List<Gasto>) {
+      final category = AppSettingsService.normalizeCategory(
+        expense.categoria,
+      );
+      categoryUsage.update(category, (count) => count + 1, ifAbsent: () => 1);
+      categorySpending.update(
+        category,
+        (total) => total + expense.monto,
+        ifAbsent: () => expense.monto,
+      );
+    }
     final updated = _SettingsData(
       settings: old.settings,
-      categories: {
-        ...old.settings.expenseCategories,
-        ...old.categoryUsage.keys,
-      }.toList(),
-      categoryUsage: old.categoryUsage,
-      accounts: accounts,
-      transfers: transfers,
+      categories: _categoriesForSettings(old.settings, categoryUsage),
+      categoryUsage: categoryUsage,
+      categorySpending: categorySpending,
+      accounts: results[1] as List<DigitalAccountBalance>,
+      transfers: results[2] as List<TransferenciasDineroData>,
     );
     setState(() {
       _loadedData = updated;
@@ -543,8 +630,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _loadedData?.settings ?? await const AppSettingsService().load();
       final updatedData = _SettingsData(
         settings: currentSettings,
-        categories: currentSettings.expenseCategories,
+        categories: _categoriesForSettings(currentSettings, const {}),
         categoryUsage: const {},
+        categorySpending: const {},
         accounts: await _databaseService.obtenerCuentasDigitales(),
         transfers: await _databaseService.obtenerTransferencias(),
       );
@@ -695,25 +783,95 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               icon: const Icon(Icons.add_rounded),
                             ),
                             child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                for (final category in data.categories)
-                                  _CategoryPreferenceTile(
-                                    name: category,
-                                    usageCount:
-                                        data.categoryUsage[category] ?? 0,
-                                    isProtected:
-                                        category.toLowerCase() ==
-                                        AppSettingsService.subscriptionCategory
-                                            .toLowerCase(),
-                                    isSaving: _isSaving,
-                                    onRemove: () => _removeCategory(
-                                      data.settings,
-                                      category,
-                                      data.categoryUsage[category] ?? 0,
+                                Text(
+                                  'Elige el orden que también se verá en Gastos.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'settings-sort-categories-alpha',
+                                      ),
+                                      onPressed: _isSaving
+                                          ? null
+                                          : () => _sortCategories(
+                                              data.settings,
+                                              data.categories,
+                                              data.categorySpending,
+                                              bySpending: false,
+                                            ),
+                                      icon: const Icon(
+                                        Icons.sort_by_alpha_rounded,
+                                      ),
+                                      label: const Text('A a Z'),
                                     ),
-                                    onEdit: () =>
-                                        _editCategory(data.settings, category),
-                                  ),
+                                    OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'settings-sort-categories-spending',
+                                      ),
+                                      onPressed: _isSaving
+                                          ? null
+                                          : () => _sortCategories(
+                                              data.settings,
+                                              data.categories,
+                                              data.categorySpending,
+                                              bySpending: true,
+                                            ),
+                                      icon: const Icon(
+                                        Icons.trending_up_rounded,
+                                      ),
+                                      label: const Text('Mayor gasto'),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                ReorderableListView.builder(
+                                  buildDefaultDragHandles: false,
+                                  shrinkWrap: true,
+                                  physics:
+                                      const NeverScrollableScrollPhysics(),
+                                  itemCount: data.categories.length,
+                                  onReorder: (oldIndex, newIndex) =>
+                                      _reorderCategories(
+                                        data.settings,
+                                        data.categories,
+                                        oldIndex,
+                                        newIndex,
+                                      ),
+                                  itemBuilder: (context, index) {
+                                    final category = data.categories[index];
+                                    return _CategoryPreferenceTile(
+                                      key: ValueKey(
+                                        'settings-category-$category',
+                                      ),
+                                      name: category,
+                                      index: index,
+                                      usageCount:
+                                          data.categoryUsage[category] ?? 0,
+                                      isProtected:
+                                          category.toLowerCase() ==
+                                          AppSettingsService
+                                              .subscriptionCategory
+                                              .toLowerCase(),
+                                      isSaving: _isSaving,
+                                      onRemove: () => _removeCategory(
+                                        data.settings,
+                                        category,
+                                        data.categoryUsage[category] ?? 0,
+                                      ),
+                                      onEdit: () => _editCategory(
+                                        data.settings,
+                                        category,
+                                      ),
+                                    );
+                                  },
+                                ),
                               ],
                             ),
                           ),
@@ -830,6 +988,7 @@ class _SettingsData {
     required this.settings,
     required this.categories,
     required this.categoryUsage,
+    required this.categorySpending,
     required this.accounts,
     required this.transfers,
   });
@@ -837,6 +996,7 @@ class _SettingsData {
   final AppSettings settings;
   final List<String> categories;
   final Map<String, int> categoryUsage;
+  final Map<String, double> categorySpending;
   final List<DigitalAccountBalance> accounts;
   final List<TransferenciasDineroData> transfers;
 }
@@ -886,7 +1046,9 @@ class _SettingsSection extends StatelessWidget {
 
 class _CategoryPreferenceTile extends StatelessWidget {
   const _CategoryPreferenceTile({
+    super.key,
     required this.name,
+    required this.index,
     required this.usageCount,
     required this.isProtected,
     required this.isSaving,
@@ -895,6 +1057,7 @@ class _CategoryPreferenceTile extends StatelessWidget {
   });
 
   final String name;
+  final int index;
   final int usageCount;
   final bool isProtected;
   final bool isSaving;
@@ -921,6 +1084,22 @@ class _CategoryPreferenceTile extends StatelessWidget {
       trailing: Wrap(
         spacing: 0,
         children: [
+          ReorderableDragStartListener(
+            index: index,
+            enabled: !isSaving,
+            child: Tooltip(
+              message: 'Reordenar categoría $name',
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Icon(
+                  Icons.drag_handle_rounded,
+                  color: isSaving
+                      ? Theme.of(context).disabledColor
+                      : AppColors.primary,
+                ),
+              ),
+            ),
+          ),
           IconButton(
             tooltip: 'Editar categoría $name',
             onPressed: protected || isSaving ? null : onEdit,

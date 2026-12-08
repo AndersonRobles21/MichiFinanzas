@@ -128,6 +128,70 @@ void main() {
     await _unmountApp(tester);
   });
 
+  testWidgets('recarga categorías al volver de Configuración a Gastos', (
+    tester,
+  ) async {
+    await _prepareTemporaryDatabaseDirectory(tester);
+    final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
+    addTearDown(() => tester.runAsync(() => service.close()));
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(app.FinanzasApp(databaseService: service));
+    await _completeWelcome(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('bottom-navigation-Movimientos')),
+    );
+    await _pumpUntilFound(
+      tester,
+      find.text(
+        'Todavía no hay gastos por aquí. ¡Ojalá siga así un buen rato!',
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('bottom-navigation-Más')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Configuración'));
+    await _pumpUntilFound(
+      tester,
+      find.text('Personaliza tus preferencias locales.'),
+    );
+    await tester.tap(find.byTooltip('Agregar categoría'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('settings-new-category')),
+      'Viajes',
+    );
+    await tester.tap(find.text('Agregar'));
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('settings-category-Viajes')),
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('bottom-navigation-Movimientos')),
+    );
+    await _pumpUntilFound(
+      tester,
+      find.text(
+        'Todavía no hay gastos por aquí. ¡Ojalá siga así un buen rato!',
+      ),
+    );
+    await tester.tap(find.byTooltip('Agregar gasto'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('expense-category')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('expense-category-option-Viajes')),
+      findsOneWidget,
+    );
+    _expectNoTestException(tester);
+    await _unmountApp(tester);
+  });
+
   testWidgets('calcula el resumen con registros reales de Drift', (
     tester,
   ) async {
@@ -287,6 +351,7 @@ void main() {
     final continueWithoutAccounts = find.text('Continuar sin cuentas');
     await tester.ensureVisible(continueWithoutAccounts);
     await tester.tap(continueWithoutAccounts);
+    await _addOnboardingCategory(tester, 'Hogar');
     await _pumpUntilFound(tester, find.text('Dinero disponible'));
     final settings = await tester.runAsync(
       () => const AppSettingsService().load(),
@@ -393,9 +458,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Billetera personal'), findsOneWidget);
 
-    final confirm = find.byKey(const ValueKey('onboarding-confirm'));
-    await tester.ensureVisible(confirm);
-    await tester.tap(confirm);
+    await _addOnboardingCategory(tester, 'Comida diaria');
     await _pumpUntilFound(tester, find.text('Dinero disponible'));
 
     final accounts = await tester.runAsync(service.obtenerCuentasDigitales);
@@ -416,6 +479,10 @@ void main() {
       () => const AppSettingsService().load(),
     );
     expect(settings?.hasCompletedAccountSetup, isTrue);
+    expect(
+      settings?.expenseCategories,
+      ['Comida diaria', AppSettingsService.subscriptionCategory],
+    );
 
     await _unmountApp(tester);
   });
@@ -477,7 +544,35 @@ Future<void> _completeWelcome(WidgetTester tester) async {
   await _pumpUntilFound(tester, continueWithoutAccounts);
   await tester.ensureVisible(continueWithoutAccounts);
   await tester.tap(continueWithoutAccounts);
+  await _addOnboardingCategory(tester, 'Hogar');
   await _pumpUntilFound(tester, dashboard);
+}
+
+Future<void> _addOnboardingCategory(
+  WidgetTester tester,
+  String category,
+) async {
+  final nextButton = find.byKey(
+    const ValueKey('onboarding-next-categories'),
+  );
+  if (nextButton.evaluate().isNotEmpty) {
+    await tester.ensureVisible(nextButton);
+    await tester.tap(nextButton);
+    await tester.pumpAndSettle();
+  }
+  await _pumpUntilFound(
+    tester,
+    find.text('¿Qué categorías usas para tus gastos?'),
+  );
+  await tester.enterText(
+    find.byKey(const ValueKey('onboarding-category-name')),
+    category,
+  );
+  await tester.tap(find.byKey(const ValueKey('onboarding-add-category')));
+  await tester.pumpAndSettle();
+  final confirm = find.byKey(const ValueKey('onboarding-confirm'));
+  await tester.ensureVisible(confirm);
+  await tester.tap(confirm);
 }
 
 void _expectNoTestException(WidgetTester tester) {

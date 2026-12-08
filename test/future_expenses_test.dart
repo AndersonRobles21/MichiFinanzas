@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart'
     show
+        DropdownButtonFormField,
         Icons,
         MaterialApp,
         Scaffold,
@@ -12,6 +13,7 @@ import 'package:flutter/material.dart'
         SizedBox,
         TextFormField,
         ValueKey;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:finanzas_app/database/app_database.dart';
@@ -19,6 +21,7 @@ import 'package:finanzas_app/models/future_expense.dart';
 import 'package:finanzas_app/models/money_medium.dart';
 import 'package:finanzas_app/screens/future_expenses/future_expenses_screen.dart';
 import 'package:finanzas_app/screens/home/home_screen.dart';
+import 'package:finanzas_app/services/app_settings_service.dart';
 import 'package:finanzas_app/services/database_service.dart';
 import 'package:finanzas_app/utils/future_expense_calculator.dart';
 
@@ -477,6 +480,68 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('recarga categorías guardadas cuando vuelve a activarse', (
+    tester,
+  ) async {
+    await _prepareSettingsStorage(tester);
+    final service = DatabaseService(AppDatabase(NativeDatabase.memory()));
+    addTearDown(service.close);
+    const settingsService = AppSettingsService();
+    await tester.runAsync(() => settingsService.save(AppSettings.defaults()));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: FutureExpensesScreen(
+            databaseService: service,
+            isActive: false,
+          ),
+        ),
+      ),
+    );
+    await _pumpUntilFound(
+      tester,
+      find.text('Todavía no hay planes por aquí. Crea uno para empezar.'),
+    );
+
+    await tester.runAsync(
+      () => settingsService.save(
+        AppSettings.defaults().copyWith(
+          expenseCategories: [
+            ...AppSettings.defaults().expenseCategories,
+            'Mascotas',
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: FutureExpensesScreen(
+            databaseService: service,
+            isActive: true,
+          ),
+        ),
+      ),
+    );
+    await _pumpUntilFound(
+      tester,
+      find.text('Todavía no hay planes por aquí. Crea uno para empezar.'),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('future-expense-add')));
+    await tester.pumpAndSettle();
+    final categorySelector = tester.widget<DropdownButtonFormField<String>>(
+      find.byKey(const ValueKey('future-expense-category')),
+    );
+    expect(
+      categorySelector.items!.map((item) => item.value),
+      contains('Mascotas'),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('el diálogo de liberación se adapta a una pantalla pequeña', (
     tester,
   ) async {
@@ -663,6 +728,32 @@ Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
     if (finder.evaluate().isNotEmpty) return;
   }
   fail('No se encontró el contenido esperado: $finder');
+}
+
+Future<void> _prepareSettingsStorage(WidgetTester tester) async {
+  late Directory directory;
+  await tester.runAsync(() async {
+    directory = await Directory.systemTemp.createTemp(
+      'finanzas_app_future_expenses_settings_',
+    );
+  });
+  const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(pathProviderChannel, (call) async {
+        switch (call.method) {
+          case 'getApplicationDocumentsDirectory':
+          case 'getTemporaryDirectory':
+            return directory.path;
+          default:
+            throw MissingPluginException('Método no esperado: ${call.method}');
+        }
+      });
+
+  addTearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, null);
+    await tester.runAsync(() => directory.delete(recursive: true));
+  });
 }
 
 void _setMobileSize(WidgetTester tester) {

@@ -13,6 +13,8 @@ import '../../utils/user_messages.dart';
 import '../../widgets/app_page_header.dart';
 import '../../widgets/cat_illustration.dart';
 import '../../widgets/money_medium_selector.dart';
+import '../../widgets/money_source_selector.dart';
+import 'savings_chains_screen.dart';
 
 class SavingsScreen extends StatefulWidget {
   const SavingsScreen({super.key, this.isActive = true, this.databaseService});
@@ -42,7 +44,7 @@ class _SavingsScreenState extends State<SavingsScreen> {
     _financialChanges = _databaseService.observarCambiosFinancieros().listen((
       _,
     ) {
-      if (mounted) {
+      if (mounted && widget.isActive) {
         setState(() {
           _dataFuture = _loadData();
           _savingsBounceTrigger++;
@@ -69,13 +71,27 @@ class _SavingsScreenState extends State<SavingsScreen> {
         _databaseService.obtenerSaldoDisponible(),
         _databaseService.obtenerPrestamosTerceros(),
         _databaseService.obtenerMovimientosPrestamo(),
+        _databaseService.obtenerCuentasDigitales(),
+        _databaseService.obtenerSaldosPorMedio(),
       ]);
       final loans = values[3] as List<PrestamosTercero>;
       final loanMovements = values[4] as List<MovimientosPrestamoData>;
+      final accounts = values[5] as List<DigitalAccountBalance>;
+      final balances = values[6] as AvailableBalanceBreakdown;
+      final assignedDigital = accounts.fold<double>(
+        0,
+        (total, account) => total + account.balance,
+      );
       return _SavingsData(
         movements: values[0] as List<MovimientosAhorroData>,
         total: values[1] as double,
         available: values[2] as double,
+        accounts: accounts,
+        cashBalance: balances.cash,
+        cashUnclassifiedAllowance: balances.unclassified,
+        digitalWithoutAccount: (balances.digital - assignedDigital)
+            .clamp(0.0, double.infinity)
+            .toDouble(),
         loans: [
           for (final loan in loans)
             _ThirdPartyLoan(
@@ -154,30 +170,60 @@ class _SavingsScreenState extends State<SavingsScreen> {
     if (_isSaving) return;
     final data = await _dataFuture;
     if (!mounted) return;
-    final draft = await showDialog<_LoanDraft>(
+    var draft = await showDialog<_LoanDraft>(
       context: context,
-      builder: (context) =>
-          Dialog(child: _LoanFormSheet(available: data.available)),
+      builder: (context) => Dialog(
+        child: _LoanFormSheet(
+          available: data.available,
+          accounts: data.accounts,
+          cashBalance: data.cashBalance,
+          cashUnclassifiedAllowance: data.cashUnclassifiedAllowance,
+          digitalWithoutAccount: data.digitalWithoutAccount,
+        ),
+      ),
     );
     if (draft == null || !mounted || _isSaving) return;
 
     setState(() => _isSaving = true);
     try {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => _LoanReviewDialog(
-          draft: draft,
-          onConfirm: () => _databaseService.registrarPrestamoTercero(
-            persona: draft.person,
-            monto: draft.amount,
-            fechaEntrega: draft.deliveryDate,
-            fechaDevolucionAcordada: draft.dueDate,
-            operationId: draft.operationId,
-            medio: draft.medium,
+      while (mounted) {
+        final currentDraft = draft!;
+        final action = await showDialog<_LoanReviewAction>(
+          context: context,
+          builder: (context) => _LoanReviewDialog(
+            draft: currentDraft,
+            onEdit: () => Navigator.pop(context, _LoanReviewAction.edit),
+            onConfirm: () => _databaseService.registrarPrestamoTercero(
+              persona: currentDraft.person,
+              monto: currentDraft.amount,
+              fechaEntrega: currentDraft.deliveryDate,
+              fechaDevolucionAcordada: currentDraft.dueDate,
+              operationId: currentDraft.operationId,
+              medio: currentDraft.medium,
+              cuentaDigitalId: currentDraft.accountId,
+            ),
           ),
-        ),
-      );
-      if (confirmed != true || !mounted) return;
+        );
+        if (!mounted || action == null || action == _LoanReviewAction.cancel) {
+          return;
+        }
+        if (action == _LoanReviewAction.confirmed) break;
+
+        draft = await showDialog<_LoanDraft>(
+          context: context,
+          builder: (context) => Dialog(
+            child: _LoanFormSheet(
+              available: data.available,
+              accounts: data.accounts,
+              cashBalance: data.cashBalance,
+              cashUnclassifiedAllowance: data.cashUnclassifiedAllowance,
+              digitalWithoutAccount: data.digitalWithoutAccount,
+              initialDraft: currentDraft,
+            ),
+          ),
+        );
+        if (draft == null || !mounted) return;
+      }
       if (!mounted) return;
       setState(() {
         _dataFuture = _loadData();
@@ -201,12 +247,15 @@ class _SavingsScreenState extends State<SavingsScreen> {
 
   Future<void> _returnLoan(_ThirdPartyLoan loan) async {
     if (_isSaving || loan.remaining <= 0) return;
+    final data = await _dataFuture;
+    if (!mounted) return;
     final draft = await showDialog<_ReturnDraft>(
       context: context,
       builder: (context) => Dialog(
         child: _LoanReturnSheet(
           person: loan.loan.persona,
           remaining: loan.remaining,
+          accounts: data.accounts,
         ),
       ),
     );
@@ -220,6 +269,7 @@ class _SavingsScreenState extends State<SavingsScreen> {
         fecha: draft.date,
         operationId: draft.operationId,
         medio: draft.medium,
+        cuentaDigitalId: draft.accountId,
       );
       if (!mounted) return;
       setState(() {
@@ -238,6 +288,49 @@ class _SavingsScreenState extends State<SavingsScreen> {
       if (mounted) {
         _showMessage(
           friendlyOperationError(error, action: 'registrar la devolución'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _deleteLoan(_ThirdPartyLoan loan) async {
+    if (_isSaving) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('¿Eliminar este préstamo?'),
+        content: const Text(
+          'Se eliminarán el préstamo y todas sus devoluciones. '
+          'Los movimientos asociados se revertirán y el saldo se actualizará.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Conservar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Eliminar préstamo'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _isSaving) return;
+    setState(() => _isSaving = true);
+    try {
+      await _databaseService.eliminarPrestamoTercero(loan.loan.id);
+      if (!mounted) return;
+      setState(() {
+        _dataFuture = _loadData();
+      });
+      _showMessage('Préstamo eliminado y saldo actualizado.', isSuccess: true);
+    } catch (error, stackTrace) {
+      logOperationFailure(error, stackTrace, operation: 'eliminar préstamo');
+      if (mounted) {
+        _showMessage(
+          friendlyOperationError(error, action: 'eliminar el préstamo'),
         );
       }
     } finally {
@@ -340,12 +433,15 @@ class _SavingsScreenState extends State<SavingsScreen> {
                             )
                           else
                             _SavingsMovementList(movements: data.movements),
+                        ] else if (_selectedTab == 1) ...[
+                          SavingsChainsScreen(databaseService: _databaseService),
                         ] else ...[
                           _ThirdPartyLoanSummary(loans: data.loans),
                           const SizedBox(height: 14),
                           _SavingsNote(
                             text:
-                                'Es dinero que le prestaste a otras personas. No es tu ahorro ni una deuda tuya.',
+                                'Se descuenta del origen que elijas y queda por cobrar; no cuenta como un gasto ni como ahorro.',
+                            icon: Icons.info_outline_rounded,
                           ),
                           const SizedBox(height: 20),
                           Row(
@@ -373,8 +469,13 @@ class _SavingsScreenState extends State<SavingsScreen> {
                             for (final loan in data.loans)
                               _ThirdPartyLoanCard(
                                 loan: loan,
+                                accountNames: {
+                                  for (final account in data.accounts)
+                                    account.account.id: account.account.nombre,
+                                },
                                 isBusy: _isSaving,
                                 onReturn: () => _returnLoan(loan),
+                                onDelete: () => _deleteLoan(loan),
                               ),
                         ],
                       ],
@@ -395,12 +496,20 @@ class _SavingsData {
     required this.movements,
     required this.total,
     required this.available,
+    required this.accounts,
+    required this.cashBalance,
+    required this.cashUnclassifiedAllowance,
+    required this.digitalWithoutAccount,
     required this.loans,
   });
 
   final List<MovimientosAhorroData> movements;
   final double total;
   final double available;
+  final List<DigitalAccountBalance> accounts;
+  final double cashBalance;
+  final double cashUnclassifiedAllowance;
+  final double digitalWithoutAccount;
   final List<_ThirdPartyLoan> loans;
 }
 
@@ -444,6 +553,8 @@ class _LoanDraft {
     required this.dueDate,
     required this.operationId,
     required this.medium,
+    required this.accountId,
+    required this.sourceName,
   });
 
   final String person;
@@ -452,7 +563,11 @@ class _LoanDraft {
   final DateTime dueDate;
   final String operationId;
   final MoneyMedium medium;
+  final int? accountId;
+  final String sourceName;
 }
+
+enum _LoanReviewAction { edit, cancel, confirmed }
 
 class _ReturnDraft {
   const _ReturnDraft({
@@ -460,12 +575,14 @@ class _ReturnDraft {
     required this.date,
     required this.operationId,
     required this.medium,
+    required this.accountId,
   });
 
   final double amount;
   final DateTime date;
   final String operationId;
   final MoneyMedium medium;
+  final int? accountId;
 }
 
 String _newLoanOperationId() {
@@ -591,7 +708,7 @@ class _SavingsTabSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const labels = ['Mi ahorro', 'Dinero prestado'];
+    const labels = ['Mi ahorro', 'Cadenas', 'Dinero prestado'];
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
@@ -633,9 +750,13 @@ class _SavingsTabSelector extends StatelessWidget {
 }
 
 class _SavingsNote extends StatelessWidget {
-  const _SavingsNote({required this.text});
+  const _SavingsNote({
+    required this.text,
+    this.icon = Icons.lock_outline_rounded,
+  });
 
   final String text;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
@@ -650,7 +771,7 @@ class _SavingsNote extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            Icons.lock_outline_rounded,
+            icon,
             size: 17,
             color: AppColors.textSecondary,
           ),
@@ -702,24 +823,96 @@ class _ThirdPartyLoanSummary extends StatelessWidget {
       0,
       (total, loan) => total + loan.remaining,
     );
+    final activeCount = loans.where((loan) => loan.remaining > 1e-8).length;
+    final returnedRatio = lent <= 0
+        ? 0.0
+        : (returned / lent).clamp(0.0, 1.0).toDouble();
 
     return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: AppCardDecorations.surface,
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: AppCardDecorations.featured,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _LoanSummaryValue(label: 'Prestado', amount: lent),
-          const SizedBox(height: 10),
-          _LoanSummaryValue(
-            label: 'Devuelto',
-            amount: returned,
-            color: AppColors.positive,
+          Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  Icons.account_balance_wallet_outlined,
+                  color: AppColors.primary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Pendiente por cobrar',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    Text(
+                      activeCount == 1
+                          ? '1 préstamo activo'
+                          : '$activeCount préstamos activos',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: Text(
+                  formatMoney(pending),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: pending > 0
+                        ? AppColors.warning
+                        : AppColors.positive,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 10),
-          _LoanSummaryValue(
-            label: 'Pendiente por cobrar',
-            amount: pending,
-            color: pending > 0 ? AppColors.warning : AppColors.positive,
+          const SizedBox(height: 16),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: returnedRatio,
+              minHeight: 7,
+              backgroundColor: AppColors.surfaceRaised,
+              valueColor: AlwaysStoppedAnimation(AppColors.positive),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${(returnedRatio * 100).round()}% del dinero prestado ha vuelto',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _LoanSummaryValue(label: 'Prestaste', amount: lent),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _LoanSummaryValue(
+                  label: 'Te devolvieron',
+                  amount: returned,
+                  color: AppColors.positive,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -883,11 +1076,36 @@ class _LoansEmpty extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(22),
       decoration: AppCardDecorations.surface,
-      child: Text(
-        'Todavía no has prestado dinero a nadie.',
-        style: Theme.of(context).textTheme.bodyLarge,
+      child: Column(
+        children: [
+          Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: AppColors.surfaceRaised,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Icon(
+              Icons.call_made_rounded,
+              color: AppColors.primary,
+              size: 26,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Aún no tienes préstamos',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Cuando prestes dinero, registra a quién y desde qué cuenta salió. '
+            'Aquí podrás seguir lo que te devuelven.',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
       ),
     );
   }
@@ -896,86 +1114,230 @@ class _LoansEmpty extends StatelessWidget {
 class _ThirdPartyLoanCard extends StatelessWidget {
   const _ThirdPartyLoanCard({
     required this.loan,
+    required this.accountNames,
     required this.isBusy,
     required this.onReturn,
+    required this.onDelete,
   });
 
   final _ThirdPartyLoan loan;
+  final Map<int, String> accountNames;
   final bool isBusy;
   final VoidCallback onReturn;
+  final VoidCallback onDelete;
+
+  String _sourceName(MovimientosPrestamoData movement) {
+    final accountId = movement.cuentaDigitalId;
+    if (accountId == null) {
+      return MoneyMedium.fromStorage(movement.medio)?.label ??
+          'Sin clasificar';
+    }
+    return accountNames[accountId] ?? 'Cuenta digital';
+  }
 
   @override
   Widget build(BuildContext context) {
     final history = [...loan.movements]
       ..sort((first, second) => first.fecha.compareTo(second.fecha));
+    final delivery = history
+        .where((movement) => movement.tipo == DatabaseService.entregaPrestamo)
+        .toList();
+    final isPaid = loan.remaining <= 1e-8;
+    final repaymentProgress = loan.loan.montoPrincipal <= 0
+        ? 0.0
+        : (loan.totalReturned / loan.loan.montoPrincipal)
+              .clamp(0.0, 1.0)
+              .toDouble();
     return Container(
       key: ValueKey('third-party-loan-${loan.loan.id}'),
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: AppCardDecorations.surface,
+      padding: const EdgeInsets.all(AppSpacing.card),
+      decoration: AppCardDecorations.surfaceWithBorder(
+        borderColor: isPaid
+            ? AppColors.positive.withValues(alpha: 0.5)
+            : null,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Text(
-                loan.loan.persona,
-                style: Theme.of(context).textTheme.titleMedium,
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  isPaid
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.person_outline_rounded,
+                  color: isPaid ? AppColors.positive : AppColors.primary,
+                ),
               ),
-              Chip(label: Text(loan.status)),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Entregado ${formatSpanishLongDate(loan.loan.fechaEntrega)} · '
-            'Acordado ${formatSpanishLongDate(loan.loan.fechaDevolucionAcordada)}',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 20,
-            runSpacing: 10,
-            children: [
-              _LoanValue(label: 'Prestado', amount: loan.loan.montoPrincipal),
-              _LoanValue(label: 'Devuelto', amount: loan.totalReturned),
-              _LoanValue(label: 'Pendiente por cobrar', amount: loan.remaining),
-            ],
-          ),
-          if (history.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Text('Movimientos', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 4),
-            for (final movement in history)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text(
-                        '${movement.tipo == DatabaseService.entregaPrestamo ? 'Entrega' : 'Devolución'} · '
-                        '${formatSpanishLongDate(movement.fecha)}',
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
+                    Text(
+                      loan.loan.persona,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
                     Text(
-                      '${movement.tipo == DatabaseService.entregaPrestamo ? '-' : '+'}${formatMoney(movement.monto)}',
-                      style: Theme.of(context).textTheme.bodyMedium,
+                      'Prestaste ${formatMoney(loan.loan.montoPrincipal)}',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
+              _LoanStatusBadge(status: loan.status, isPaid: isPaid),
+              PopupMenuButton<String>(
+                key: ValueKey('third-party-loan-menu-${loan.loan.id}'),
+                enabled: !isBusy,
+                tooltip: 'Más opciones',
+                onSelected: (action) {
+                  if (action == 'delete') onDelete();
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Eliminar préstamo'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceRaised,
+              borderRadius: BorderRadius.circular(AppRadii.small),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Pendiente por cobrar',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        formatMoney(loan.remaining),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: isPaid
+                              ? AppColors.positive
+                              : AppColors.primary,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        'Devuelto',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        formatMoney(loan.totalReturned),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          color: AppColors.positive,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: repaymentProgress,
+              minHeight: 6,
+              backgroundColor: AppColors.surfaceRaised,
+              valueColor: AlwaysStoppedAnimation(
+                isPaid ? AppColors.positive : AppColors.primary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '${(repaymentProgress * 100).round()}% devuelto',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          _LoanDetailRow(
+            icon: Icons.event_outlined,
+            label: 'Entregado',
+            value: formatSpanishLongDate(loan.loan.fechaEntrega),
+          ),
+          const SizedBox(height: 6),
+          _LoanDetailRow(
+            icon: Icons.event_available_outlined,
+            label: 'Fecha acordada',
+            value: formatSpanishLongDate(loan.loan.fechaDevolucionAcordada),
+          ),
+          if (delivery.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            _LoanDetailRow(
+              icon: Icons.account_balance_wallet_outlined,
+              label: 'Origen',
+              value: _sourceName(delivery.first),
+            ),
           ],
-          if (loan.remaining > 0) ...[
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: ValueKey('third-party-loan-return-${loan.loan.id}'),
-              onPressed: isBusy ? null : onReturn,
-              icon: const Icon(Icons.call_received_rounded),
-              label: const Text('Registrar devolución'),
+          if (history.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ExpansionTile(
+              key: ValueKey('third-party-loan-history-${loan.loan.id}'),
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: Text(
+                'Movimientos (${history.length})',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              leading: Icon(
+                Icons.receipt_long_outlined,
+                color: AppColors.primary,
+              ),
+              children: [
+                for (final movement in history)
+                  _LoanMovementRow(
+                    movement: movement,
+                    sourceName: _sourceName(movement),
+                  ),
+              ],
+            ),
+          ],
+          if (!isPaid) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                key: ValueKey('third-party-loan-return-${loan.loan.id}'),
+                onPressed: isBusy ? null : onReturn,
+                icon: const Icon(Icons.call_received_rounded),
+                label: const Text('Registrar devolución'),
+              ),
             ),
           ],
         ],
@@ -984,32 +1346,134 @@ class _ThirdPartyLoanCard extends StatelessWidget {
   }
 }
 
-class _LoanValue extends StatelessWidget {
-  const _LoanValue({required this.label, required this.amount});
+class _LoanStatusBadge extends StatelessWidget {
+  const _LoanStatusBadge({required this.status, required this.isPaid});
 
-  final String label;
-  final double amount;
+  final String status;
+  final bool isPaid;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final color = isPaid
+        ? AppColors.positive
+        : status == 'Pendiente'
+        ? AppColors.warning
+        : AppColors.primary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(AppRadii.pill),
+      ),
+      child: Text(
+        status,
+        style: Theme.of(
+          context,
+        ).textTheme.labelMedium?.copyWith(color: color),
+      ),
+    );
+  }
+}
+
+class _LoanDetailRow extends StatelessWidget {
+  const _LoanDetailRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
       children: [
-        Text(label, style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(height: 3),
-        Text(
-          formatMoney(amount),
-          style: Theme.of(context).textTheme.titleSmall,
+        Icon(icon, size: 18, color: AppColors.textSecondary),
+        const SizedBox(width: 8),
+        Text('$label: ', style: Theme.of(context).textTheme.bodySmall),
+        Expanded(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ),
       ],
     );
   }
 }
 
+class _LoanMovementRow extends StatelessWidget {
+  const _LoanMovementRow({
+    required this.movement,
+    required this.sourceName,
+  });
+
+  final MovimientosPrestamoData movement;
+  final String sourceName;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDelivery = movement.tipo == DatabaseService.entregaPrestamo;
+    final color = isDelivery ? AppColors.negative : AppColors.positive;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Icon(
+            isDelivery ? Icons.call_made_rounded : Icons.call_received_rounded,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isDelivery ? 'Entregaste' : 'Recibiste',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                Text(
+                  '${isDelivery ? 'Desde' : 'Hacia'} $sourceName · '
+                  '${formatSpanishLongDate(movement.fecha)}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${isDelivery ? '−' : '+'}${formatMoney(movement.monto)}',
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(color: color),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LoanFormSheet extends StatefulWidget {
-  const _LoanFormSheet({required this.available});
+  const _LoanFormSheet({
+    required this.available,
+    required this.accounts,
+    required this.cashBalance,
+    required this.cashUnclassifiedAllowance,
+    required this.digitalWithoutAccount,
+    this.initialDraft,
+  });
 
   final double available;
+  final List<DigitalAccountBalance> accounts;
+  final double cashBalance;
+  final double cashUnclassifiedAllowance;
+  final double digitalWithoutAccount;
+  final _LoanDraft? initialDraft;
 
   @override
   State<_LoanFormSheet> createState() => _LoanFormSheetState();
@@ -1022,6 +1486,40 @@ class _LoanFormSheetState extends State<_LoanFormSheet> {
   DateTime _deliveryDate = DateTime.now();
   DateTime _dueDate = DateTime.now().add(const Duration(days: 30));
   MoneyMedium _medium = MoneyMedium.cash;
+  int? _accountId;
+
+  @override
+  void initState() {
+    super.initState();
+    final draft = widget.initialDraft;
+    if (draft == null) return;
+    _personController.text = draft.person;
+    _amountController.text = formatAmount(draft.amount);
+    _deliveryDate = draft.deliveryDate;
+    _dueDate = draft.dueDate;
+    _medium = draft.medium;
+    _accountId = draft.accountId;
+  }
+
+  double get _selectedSourceBalance {
+    if (_medium == MoneyMedium.cash) {
+      return widget.cashBalance + widget.cashUnclassifiedAllowance;
+    }
+    if (_accountId == null) return widget.digitalWithoutAccount;
+    for (final account in widget.accounts) {
+      if (account.account.id == _accountId) return account.balance;
+    }
+    return 0;
+  }
+
+  String get _sourceName {
+    if (_medium == MoneyMedium.cash) return 'Efectivo';
+    if (_accountId == null) return 'Digital sin cuenta';
+    for (final account in widget.accounts) {
+      if (account.account.id == _accountId) return account.account.nombre;
+    }
+    return 'Cuenta digital';
+  }
 
   @override
   void dispose() {
@@ -1061,8 +1559,10 @@ class _LoanFormSheetState extends State<_LoanFormSheet> {
         amount: parseMoney(_amountController.text),
         deliveryDate: _deliveryDate,
         dueDate: _dueDate,
-        operationId: _newLoanOperationId(),
+        operationId: widget.initialDraft?.operationId ?? _newLoanOperationId(),
         medium: _medium,
+        accountId: _accountId,
+        sourceName: _sourceName,
       ),
     );
   }
@@ -1110,6 +1610,7 @@ class _LoanFormSheetState extends State<_LoanFormSheet> {
                           decimal: true,
                         ),
                         inputFormatters: const [ThousandsInputFormatter()],
+                        onChanged: (_) => setState(() {}),
                         decoration: const InputDecoration(
                           labelText: 'Cantidad prestada',
                           prefixText: r'$ ',
@@ -1122,15 +1623,31 @@ class _LoanFormSheetState extends State<_LoanFormSheet> {
                           if (amount > widget.available) {
                             return 'Uy, parece que no alcanza la platica para eso.';
                           }
+                          if (amount > _selectedSourceBalance + 1e-8) {
+                            return 'No alcanza el saldo de este origen.';
+                          }
                           return null;
                         },
                       ),
                       const SizedBox(height: 14),
-                      MoneyMediumSelector(
-                        selected: _medium,
+                      MoneySourceSelector(
+                        selectedMedium: _medium,
+                        selectedAccountId: _accountId,
+                        digitalAccounts: widget.accounts,
+                        cashBalance: widget.cashBalance,
+                        cashUnclassifiedAllowance:
+                            widget.cashUnclassifiedAllowance,
+                        digitalWithoutAccount: widget.digitalWithoutAccount,
+                        allowUnassignedDigital: true,
+                        amount: tryParseMoney(_amountController.text),
                         title: 'Medio de entrega',
-                        onChanged: (medium) {
-                          if (medium != null) setState(() => _medium = medium);
+                        onChanged: (medium, accountId) {
+                          if (medium != null) {
+                            setState(() {
+                              _medium = medium;
+                              _accountId = accountId;
+                            });
+                          }
                         },
                       ),
                       const SizedBox(height: 8),
@@ -1174,19 +1691,29 @@ class _LoanFormSheetState extends State<_LoanFormSheet> {
 }
 
 class _LoanReturnSheet extends StatefulWidget {
-  const _LoanReturnSheet({required this.person, required this.remaining});
+  const _LoanReturnSheet({
+    required this.person,
+    required this.remaining,
+    required this.accounts,
+  });
 
   final String person;
   final double remaining;
+  final List<DigitalAccountBalance> accounts;
 
   @override
   State<_LoanReturnSheet> createState() => _LoanReturnSheetState();
 }
 
 class _LoanReviewDialog extends StatefulWidget {
-  const _LoanReviewDialog({required this.draft, required this.onConfirm});
+  const _LoanReviewDialog({
+    required this.draft,
+    required this.onEdit,
+    required this.onConfirm,
+  });
 
   final _LoanDraft draft;
+  final VoidCallback onEdit;
   final Future<int> Function() onConfirm;
 
   @override
@@ -1205,7 +1732,7 @@ class _LoanReviewDialogState extends State<_LoanReviewDialog> {
     });
     try {
       await widget.onConfirm();
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) Navigator.pop(context, _LoanReviewAction.confirmed);
     } catch (error, stackTrace) {
       logOperationFailure(error, stackTrace, operation: 'confirmar la entrega');
       if (mounted) {
@@ -1232,6 +1759,7 @@ class _LoanReviewDialogState extends State<_LoanReviewDialog> {
           Text('Persona: ${widget.draft.person}'),
           const SizedBox(height: 6),
           Text('Monto: ${formatMoney(widget.draft.amount)}'),
+          Text('Origen del dinero: ${widget.draft.sourceName}'),
           Text(
             'Fecha de entrega: '
             '${formatSpanishLongDate(widget.draft.deliveryDate)}',
@@ -1251,8 +1779,15 @@ class _LoanReviewDialogState extends State<_LoanReviewDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+          onPressed: _isSaving
+              ? null
+              : () => Navigator.pop(context, _LoanReviewAction.cancel),
           child: const Text('Cancelar'),
+        ),
+        TextButton(
+          key: const ValueKey('third-party-loan-edit'),
+          onPressed: _isSaving ? null : widget.onEdit,
+          child: const Text('Editar'),
         ),
         FilledButton(
           onPressed: _isSaving ? null : _confirm,
@@ -1274,6 +1809,7 @@ class _LoanReturnSheetState extends State<_LoanReturnSheet> {
   final _amountController = TextEditingController();
   DateTime _date = DateTime.now();
   MoneyMedium _medium = MoneyMedium.cash;
+  int? _accountId;
 
   @override
   void dispose() {
@@ -1300,6 +1836,7 @@ class _LoanReturnSheetState extends State<_LoanReturnSheet> {
         date: _date,
         operationId: _newLoanOperationId(),
         medium: _medium,
+        accountId: _accountId,
       ),
     );
   }
@@ -1358,9 +1895,26 @@ class _LoanReturnSheetState extends State<_LoanReturnSheet> {
                         selected: _medium,
                         title: 'Medio de recepción',
                         onChanged: (medium) {
-                          if (medium != null) setState(() => _medium = medium);
+                          if (medium != null) {
+                            setState(() {
+                              _medium = medium;
+                              if (medium != MoneyMedium.digital) {
+                                _accountId = null;
+                              }
+                            });
+                          }
                         },
                       ),
+                      if (_medium == MoneyMedium.digital) ...[
+                        const SizedBox(height: 8),
+                        DigitalAccountSelector(
+                          accounts: widget.accounts,
+                          selectedId: _accountId,
+                          allowUnassigned: false,
+                          onChanged: (accountId) =>
+                              setState(() => _accountId = accountId),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       TextButton.icon(
                         onPressed: _selectDate,

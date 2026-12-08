@@ -8,6 +8,7 @@ import '../models/income_type.dart';
 import '../models/money_medium.dart';
 import '../models/subscription.dart';
 import '../utils/credit_installments.dart';
+import '../utils/savings_chain_calculator.dart';
 
 class DatabaseService {
   DatabaseService(this._database);
@@ -19,6 +20,8 @@ class DatabaseService {
   static const devolucionPrestamo = 'devolucion';
   static const reservaGastoFuturo = 'reserva';
   static const liberacionGastoFuturo = 'liberacion';
+  static const cadenaAhorroCategory = 'Cadena de ahorro';
+  static const cadenaAhorroIncomeType = 'cadena_ahorro';
 
   final AppDatabase _database;
   final StreamController<void> _financialChanges =
@@ -47,6 +50,8 @@ class DatabaseService {
         await _database.delete(_database.movimientosReservaGastoFuturo).go();
         await _database.delete(_database.gastosFuturos).go();
         await _database.delete(_database.movimientosAhorro).go();
+        await _database.delete(_database.aportesCadenaAhorro).go();
+        await _database.delete(_database.cadenasAhorro).go();
         await _database.delete(_database.ingresos).go();
         await _database.delete(_database.asignacionesDinero).go();
       }),
@@ -710,6 +715,7 @@ class DatabaseService {
     required DateTime fechaDevolucionAcordada,
     required String operationId,
     MoneyMedium? medio,
+    int? cuentaDigitalId,
   }) {
     return _modificar(
       'registrar préstamo a terceros',
@@ -735,6 +741,7 @@ class DatabaseService {
               previousMovement.monto != monto ||
               previousMovement.fecha != fechaEntrega ||
               previousMovement.medio != medio?.storageValue ||
+              previousMovement.cuentaDigitalId != cuentaDigitalId ||
               previousLoan?.persona != persona.trim() ||
               previousLoan?.fechaDevolucionAcordada !=
                   fechaDevolucionAcordada) {
@@ -755,9 +762,11 @@ class DatabaseService {
             'No puedes prestar más que tu saldo disponible ($disponible).',
           );
         }
+        await _validarCuentaDigital(medio, cuentaDigitalId);
         final reclassified = await _validarCanalDisponible(
           medio: medio,
           monto: monto,
+          cuentaDigitalId: cuentaDigitalId,
         );
 
         final loanId = await _database
@@ -780,6 +789,7 @@ class DatabaseService {
                 fecha: fechaEntrega,
                 operationId: operationId,
                 medio: Value(medio?.storageValue),
+                cuentaDigitalId: Value(cuentaDigitalId),
               ),
             );
         if (medio != null) {
@@ -789,6 +799,7 @@ class DatabaseService {
             medio: medio,
             monto: -monto,
             reclassified: reclassified,
+            cuentaDigitalId: cuentaDigitalId,
           );
         }
         return loanId;
@@ -802,6 +813,7 @@ class DatabaseService {
     required DateTime fecha,
     required String operationId,
     MoneyMedium? medio,
+    int? cuentaDigitalId,
   }) {
     return _modificar(
       'registrar devolución de préstamo',
@@ -824,7 +836,8 @@ class DatabaseService {
               previousMovement.tipo != devolucionPrestamo ||
               previousMovement.monto != monto ||
               previousMovement.fecha != fecha ||
-              previousMovement.medio != medio?.storageValue) {
+              previousMovement.medio != medio?.storageValue ||
+              previousMovement.cuentaDigitalId != cuentaDigitalId) {
             throw ArgumentError.value(
               operationId,
               'operationId',
@@ -853,6 +866,7 @@ class DatabaseService {
             'La devolución supera el saldo pendiente de $remaining.',
           );
         }
+        await _validarCuentaDigital(medio, cuentaDigitalId);
 
         final movementId = await _database
             .into(_database.movimientosPrestamo)
@@ -864,6 +878,7 @@ class DatabaseService {
                 fecha: fecha,
                 operationId: operationId,
                 medio: Value(medio?.storageValue),
+                cuentaDigitalId: Value(cuentaDigitalId),
               ),
             );
         if (medio != null) {
@@ -872,9 +887,39 @@ class DatabaseService {
             origenId: movementId,
             medio: medio,
             monto: monto,
+            cuentaDigitalId: cuentaDigitalId,
           );
         }
         return movementId;
+      }),
+    );
+  }
+
+  Future<int> eliminarPrestamoTercero(int prestamoId) {
+    return _modificar(
+      'eliminar préstamo a terceros',
+      () => _database.transaction(() async {
+        final movements = await (_database.select(
+          _database.movimientosPrestamo,
+        )..where((movement) => movement.prestamoId.equals(prestamoId))).get();
+        for (final movement in movements) {
+          final origin = switch (movement.tipo) {
+            entregaPrestamo => 'entrega_prestamo',
+            devolucionPrestamo => 'devolucion_prestamo',
+            _ => null,
+          };
+          if (origin != null) {
+            await _eliminarImpactoMovimiento(
+              origen: origin,
+              origenId: movement.id,
+            );
+          }
+        }
+        final deleted = await (_database.delete(
+          _database.prestamosTerceros,
+        )..where((loan) => loan.id.equals(prestamoId))).go();
+        await _validarAsignacionDentroDelSaldo();
+        return deleted;
       }),
     );
   }
@@ -896,19 +941,18 @@ class DatabaseService {
       final accounts = await (_database.select(
         _database.cuentasDigitales,
       )..orderBy([(account) => OrderingTerm.asc(account.nombre)])).get();
-      final assignments = await _database
-          .select(_database.asignacionesDinero)
+      final balanceRows = await _database
+          .customSelect(
+            'SELECT cuenta_digital_id, SUM(monto) AS balance '
+            'FROM asignaciones_dinero '
+            'WHERE cuenta_digital_id IS NOT NULL '
+            'GROUP BY cuenta_digital_id',
+          )
           .get();
-      final balances = <int, double>{};
-      for (final assignment in assignments) {
-        final accountId = assignment.cuentaDigitalId;
-        if (accountId == null) continue;
-        balances.update(
-          accountId,
-          (balance) => balance + assignment.monto,
-          ifAbsent: () => assignment.monto,
-        );
-      }
+      final balances = {
+        for (final row in balanceRows)
+          row.read<int>('cuenta_digital_id'): row.read<double>('balance'),
+      };
       return accounts
           .map(
             (account) => DigitalAccountBalance(
@@ -1437,6 +1481,790 @@ class DatabaseService {
   }
 
   Stream<void> observarCambiosFinancieros() => _financialChanges.stream;
+
+  Future<int> crearCadenaAhorro({
+    required String nombre,
+    required double valorAporte,
+    required DateTime fechaPrimerAporte,
+    required DateTime fechaRecepcion,
+    required DateTime fechaFinalizacion,
+    String? notas,
+  }) {
+    return _modificar(
+      'crear cadena de ahorro',
+      () => _database.transaction(() async {
+        if (nombre.trim().isEmpty) {
+          throw ArgumentError('El nombre de la cadena es obligatorio.');
+        }
+        _validarMonto(valorAporte);
+        final plan = calculateSavingsChainPlan(
+          firstPayment: fechaPrimerAporte,
+          finalPayment: fechaFinalizacion,
+          contribution: valorAporte,
+        );
+        final chainId = await _database
+            .into(_database.cadenasAhorro)
+            .insert(
+              CadenasAhorroCompanion.insert(
+                nombre: nombre.trim(),
+                valorAporte: valorAporte,
+                fechaPrimerAporte: normalizeDate(fechaPrimerAporte),
+                fechaRecepcion: normalizeDate(fechaRecepcion),
+                fechaFinalizacion: normalizeDate(fechaFinalizacion),
+                notas: Value(
+                  notas?.trim().isEmpty == true ? null : notas?.trim(),
+                ),
+              ),
+            );
+        final dates = generateSavingsChainDates(
+          firstPayment: fechaPrimerAporte,
+          numberOfPayments: plan.numberOfPayments,
+        );
+        await _database.batch((batch) {
+          batch.insertAll(_database.aportesCadenaAhorro, [
+            for (var index = 0; index < dates.length; index++)
+              AportesCadenaAhorroCompanion.insert(
+                cadenaId: chainId,
+                numero: index + 1,
+                monto: valorAporte,
+                fechaProgramada: dates[index],
+              ),
+          ]);
+        });
+        return chainId;
+      }),
+    );
+  }
+
+  Future<void> actualizarCadenaAhorro({
+    required int id,
+    required String nombre,
+    required double valorAporte,
+    required DateTime fechaPrimerAporte,
+    required DateTime fechaRecepcion,
+    required DateTime fechaFinalizacion,
+    String? notas,
+  }) {
+    return _modificar(
+      'actualizar cadena de ahorro',
+      () => _database.transaction(() async {
+        final chain = await (_database.select(
+          _database.cadenasAhorro,
+        )..where((item) => item.id.equals(id))).getSingleOrNull();
+        if (chain == null) throw StateError('La cadena ya no existe.');
+        if (nombre.trim().isEmpty) {
+          throw ArgumentError('El nombre de la cadena es obligatorio.');
+        }
+        _validarMonto(valorAporte);
+        final plan = calculateSavingsChainPlan(
+          firstPayment: fechaPrimerAporte,
+          finalPayment: fechaFinalizacion,
+          contribution: valorAporte,
+        );
+        final paid =
+            await (_database.select(_database.aportesCadenaAhorro)
+                  ..where(
+                    (item) =>
+                        item.cadenaId.equals(id) & item.pagado.equals(true),
+                  )
+                  ..orderBy([(item) => OrderingTerm.asc(item.numero)]))
+                .get();
+        if (paid.any((payment) => payment.numero > plan.numberOfPayments)) {
+          throw ArgumentError(
+            'No puedes reducir la cadena por debajo de los aportes ya pagados.',
+          );
+        }
+
+        await (_database.update(
+          _database.cadenasAhorro,
+        )..where((item) => item.id.equals(id))).write(
+          CadenasAhorroCompanion(
+            nombre: Value(nombre.trim()),
+            valorAporte: Value(valorAporte),
+            fechaPrimerAporte: Value(normalizeDate(fechaPrimerAporte)),
+            fechaRecepcion: Value(normalizeDate(fechaRecepcion)),
+            fechaFinalizacion: Value(normalizeDate(fechaFinalizacion)),
+            notas: Value(notas?.trim().isEmpty == true ? null : notas?.trim()),
+          ),
+        );
+
+        final dates = generateSavingsChainDates(
+          firstPayment: fechaPrimerAporte,
+          numberOfPayments: plan.numberOfPayments,
+        );
+        final paidByNumber = {
+          for (final payment in paid) payment.numero: payment,
+        };
+        await (_database.delete(_database.aportesCadenaAhorro)..where(
+              (item) => item.cadenaId.equals(id) & item.pagado.equals(false),
+            ))
+            .go();
+        final newPayments = <AportesCadenaAhorroCompanion>[];
+        for (var index = 0; index < dates.length; index++) {
+          final number = index + 1;
+          final oldPaid = paidByNumber[number];
+          if (oldPaid != null) {
+            await (_database.update(
+              _database.aportesCadenaAhorro,
+            )..where((item) => item.id.equals(oldPaid.id))).write(
+              AportesCadenaAhorroCompanion(
+                monto: Value(valorAporte),
+                fechaProgramada: Value(dates[index]),
+              ),
+            );
+          } else {
+            newPayments.add(
+              AportesCadenaAhorroCompanion.insert(
+                cadenaId: id,
+                numero: number,
+                monto: valorAporte,
+                fechaProgramada: dates[index],
+              ),
+            );
+          }
+        }
+        if (newPayments.isNotEmpty) {
+          await _database.batch((batch) {
+            batch.insertAll(_database.aportesCadenaAhorro, newPayments);
+          });
+        }
+      }),
+    );
+  }
+
+  Future<void> cambiarPausaCadenaAhorro(int id, bool pausada) {
+    return _modificar('pausar o reactivar cadena', () async {
+      await (_database.update(_database.cadenasAhorro)
+            ..where((item) => item.id.equals(id)))
+          .write(CadenasAhorroCompanion(pausada: Value(pausada)));
+    });
+  }
+
+  Future<List<CadenaAhorro>> obtenerCadenasAhorro() {
+    return _ejecutar(
+      'obtener cadenas de ahorro',
+      () => (_database.select(
+        _database.cadenasAhorro,
+      )..orderBy([(chain) => OrderingTerm.asc(chain.fechaPrimerAporte)])).get(),
+    );
+  }
+
+  Future<List<AporteCadenaAhorro>> obtenerAportesCadenaAhorro(int chainId) {
+    return _ejecutar(
+      'obtener aportes de cadena',
+      () =>
+          (_database.select(_database.aportesCadenaAhorro)
+                ..where((item) => item.cadenaId.equals(chainId))
+                ..orderBy([(item) => OrderingTerm.asc(item.numero)]))
+              .get(),
+    );
+  }
+
+  Future<List<AporteCadenaAhorro>> obtenerAportesDeTodasLasCadenas() {
+    return _ejecutar(
+      'obtener aportes de todas las cadenas',
+      () =>
+          (_database.select(_database.aportesCadenaAhorro)..orderBy([
+                (item) => OrderingTerm.asc(item.cadenaId),
+                (item) => OrderingTerm.asc(item.numero),
+              ]))
+              .get(),
+    );
+  }
+
+  Future<void> eliminarCadenaAhorro(int id) {
+    return _modificar(
+      'eliminar cadena de ahorro',
+      () => _database.transaction(() async {
+        final chain = await (_database.select(
+          _database.cadenasAhorro,
+        )..where((item) => item.id.equals(id))).getSingleOrNull();
+        if (chain == null) return;
+        final paid =
+            await (_database.select(_database.aportesCadenaAhorro)..where(
+                  (item) => item.cadenaId.equals(id) & item.pagado.equals(true),
+                ))
+                .get();
+        if (paid.any((payment) => payment.gastoId != null) || chain.recibida) {
+          throw StateError(
+            'No puedes eliminar una cadena con aportes descontados del saldo '
+            'o con dinero recibido.',
+          );
+        }
+
+        Future<void> registrarAporteCadenaPagadoLegacy2({
+          required int aporteId,
+          required DateTime fechaPagado,
+          required MoneyMedium medio,
+          int? cuentaDigitalId,
+        }) {
+          return _modificar(
+            'registrar aporte de cadena pagado',
+            () => _database.transaction(() async {
+              final payment = await (_database.select(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(aporteId))).getSingleOrNull();
+              if (payment == null) throw StateError('El aporte ya no existe.');
+              if (payment.pagado) {
+                throw StateError('Este aporte ya está registrado como pagado.');
+              }
+              if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+                throw ArgumentError(
+                  'Elige la cuenta digital desde donde pagar.',
+                );
+              }
+              await _validarCuentaDigital(medio, cuentaDigitalId);
+              final reclassified = await _validarCanalDisponible(
+                medio: medio,
+                monto: payment.monto,
+                cuentaDigitalId: cuentaDigitalId,
+                allowUnclassifiedReclassification: true,
+              );
+              final gastoId = await _database
+                  .into(_database.gastos)
+                  .insert(
+                    GastosCompanion.insert(
+                      nombre: 'Aporte de cadena de ahorro #${payment.numero}',
+                      monto: payment.monto,
+                      categoria: cadenaAhorroCategory,
+                      fecha: normalizeDate(fechaPagado),
+                      nota: Value(
+                        'Aporte #${payment.numero} de cadena de ahorro',
+                      ),
+                      medio: Value(medio.storageValue),
+                      cuentaDigitalId: Value(cuentaDigitalId),
+                    ),
+                  );
+              await _guardarImpactoMovimiento(
+                origen: 'gasto',
+                origenId: gastoId,
+                medio: medio,
+                monto: -payment.monto,
+                reclassified: reclassified,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(payment.id))).write(
+                AportesCadenaAhorroCompanion(
+                  pagado: const Value(true),
+                  fechaPagado: Value(normalizeDate(fechaPagado)),
+                  gastoId: Value(gastoId),
+                ),
+              );
+            }),
+          );
+        }
+
+        Future<void> registrarAporteCadenaPagadoLegacy({
+          required int aporteId,
+          required DateTime fechaPagado,
+          required MoneyMedium medio,
+          int? cuentaDigitalId,
+        }) {
+          return _modificar(
+            'registrar aporte de cadena pagado',
+            () => _database.transaction(() async {
+              final payment = await (_database.select(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(aporteId))).getSingleOrNull();
+              if (payment == null) throw StateError('El aporte ya no existe.');
+              if (payment.pagado) {
+                throw StateError('Este aporte ya está registrado como pagado.');
+              }
+              if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+                throw ArgumentError(
+                  'Elige la cuenta digital desde donde pagar.',
+                );
+              }
+              await _validarCuentaDigital(medio, cuentaDigitalId);
+              final reclassified = await _validarCanalDisponible(
+                medio: medio,
+                monto: payment.monto,
+                cuentaDigitalId: cuentaDigitalId,
+                allowUnclassifiedReclassification: true,
+              );
+              final gastoId = await _database
+                  .into(_database.gastos)
+                  .insert(
+                    GastosCompanion.insert(
+                      nombre: 'Aporte de cadena de ahorro #${payment.numero}',
+                      monto: payment.monto,
+                      categoria: cadenaAhorroCategory,
+                      fecha: normalizeDate(fechaPagado),
+                      nota: Value(
+                        'Aporte #${payment.numero} de cadena de ahorro',
+                      ),
+                      medio: Value(medio.storageValue),
+                      cuentaDigitalId: Value(cuentaDigitalId),
+                    ),
+                  );
+              await _guardarImpactoMovimiento(
+                origen: 'gasto',
+                origenId: gastoId,
+                medio: medio,
+                monto: -payment.monto,
+                reclassified: reclassified,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(payment.id))).write(
+                AportesCadenaAhorroCompanion(
+                  pagado: const Value(true),
+                  fechaPagado: Value(normalizeDate(fechaPagado)),
+                  gastoId: Value(gastoId),
+                ),
+              );
+            }),
+          );
+        }
+
+        Future<void> corregirAporteCadenaPagadoLegacy1({
+          required int aporteId,
+          required DateTime fechaPagado,
+          required MoneyMedium medio,
+          int? cuentaDigitalId,
+        }) {
+          return _modificar(
+            'corregir aporte de cadena',
+            () => _database.transaction(() async {
+              final payment = await (_database.select(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(aporteId))).getSingleOrNull();
+              if (payment == null || !payment.pagado) {
+                throw StateError('Este aporte no tiene un pago que corregir.');
+              }
+              final gastoId = payment.gastoId;
+              if (gastoId == null) {
+                throw StateError('Este aporte no tiene un pago que corregir.');
+              }
+              if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+                throw ArgumentError(
+                  'Elige la cuenta digital desde donde pagar.',
+                );
+              }
+              await _validarCuentaDigital(medio, cuentaDigitalId);
+
+              final reclassified = await _validarCanalDisponible(
+                medio: medio,
+                monto: payment.monto,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.gastos,
+              )..where((item) => item.id.equals(gastoId))).write(
+                GastosCompanion(
+                  fecha: Value(normalizeDate(fechaPagado)),
+                  medio: Value(medio.storageValue),
+                  cuentaDigitalId: Value(cuentaDigitalId),
+                ),
+              );
+              await _guardarImpactoMovimiento(
+                origen: 'gasto',
+                origenId: gastoId,
+                medio: medio,
+                monto: -payment.monto,
+                reclassified: reclassified,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(payment.id))).write(
+                AportesCadenaAhorroCompanion(
+                  fechaPagado: Value(normalizeDate(fechaPagado)),
+                ),
+              );
+            }),
+          );
+        }
+
+        Future<void> confirmarRecepcionCadenaAhorroLegacy1({
+          required int cadenaId,
+          required DateTime fechaRecepcion,
+          required MoneyMedium medio,
+          int? cuentaDigitalId,
+        }) {
+          return _modificar(
+            'confirmar recepción de cadena',
+            () => _database.transaction(() async {
+              final chain = await (_database.select(
+                _database.cadenasAhorro,
+              )..where((item) => item.id.equals(cadenaId))).getSingleOrNull();
+              if (chain == null) throw StateError('La cadena ya no existe.');
+              if (chain.recibida) {
+                throw StateError('La recepción ya está confirmada.');
+              }
+              if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+                throw ArgumentError('Elige la cuenta donde recibir el dinero.');
+              }
+              await _validarCuentaDigital(medio, cuentaDigitalId);
+              final plan = calculateSavingsChainPlan(
+                firstPayment: chain.fechaPrimerAporte,
+                finalPayment: chain.fechaFinalizacion,
+                contribution: chain.valorAporte,
+              );
+              final ingresoId = await _insertarIngreso(
+                monto: plan.totalCommitted,
+                fecha: normalizeDate(fechaRecepcion),
+                descripcion: 'Dinero recibido: ${chain.nombre}',
+                tipo: cadenaAhorroIncomeType,
+                medio: medio,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await _guardarImpactoMovimiento(
+                origen: 'ingreso',
+                origenId: ingresoId,
+                medio: medio,
+                monto: plan.totalCommitted,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.cadenasAhorro,
+              )..where((item) => item.id.equals(chain.id))).write(
+                CadenasAhorroCompanion(
+                  recibida: const Value(true),
+                  fechaRecepcionReal: Value(normalizeDate(fechaRecepcion)),
+                  ingresoRecepcionId: Value(ingresoId),
+                ),
+              );
+            }),
+          );
+        }
+
+        Future<void> corregirAporteCadenaPagadoLegacy2({
+          required int aporteId,
+          required DateTime fechaPagado,
+          required MoneyMedium medio,
+          int? cuentaDigitalId,
+        }) {
+          return _modificar(
+            'corregir aporte de cadena',
+            () => _database.transaction(() async {
+              final payment = await (_database.select(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(aporteId))).getSingleOrNull();
+              if (payment == null ||
+                  !payment.pagado ||
+                  payment.gastoId == null) {
+                throw StateError('Este aporte no tiene un pago que corregir.');
+              }
+              final gastoId = payment.gastoId!;
+              if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+                throw ArgumentError(
+                  'Elige la cuenta digital desde donde pagar.',
+                );
+              }
+              await _validarCuentaDigital(medio, cuentaDigitalId);
+
+              final existingAllocation =
+                  await (_database.select(_database.asignacionesDinero)..where(
+                        (item) =>
+                            item.origen.equals('gasto') &
+                            item.origenId.equals(gastoId),
+                      ))
+                      .getSingleOrNull();
+              final reclassified = existingAllocation == null
+                  ? await _validarCanalDisponible(
+                      medio: medio,
+                      monto: payment.monto,
+                      cuentaDigitalId: cuentaDigitalId,
+                    )
+                  : await _validarCanalDisponible(
+                      medio: medio,
+                      monto: payment.monto,
+                      cuentaDigitalId: cuentaDigitalId,
+                    );
+              await (_database.update(
+                _database.gastos,
+              )..where((item) => item.id.equals(gastoId))).write(
+                GastosCompanion(
+                  fecha: Value(normalizeDate(fechaPagado)),
+                  medio: Value(medio.storageValue),
+                  cuentaDigitalId: Value(cuentaDigitalId),
+                ),
+              );
+              await _guardarImpactoMovimiento(
+                origen: 'gasto',
+                origenId: gastoId,
+                medio: medio,
+                monto: -payment.monto,
+                reclassified: reclassified,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.aportesCadenaAhorro,
+              )..where((item) => item.id.equals(payment.id))).write(
+                AportesCadenaAhorroCompanion(
+                  fechaPagado: Value(normalizeDate(fechaPagado)),
+                ),
+              );
+            }),
+          );
+        }
+
+        Future<void> confirmarRecepcionCadenaAhorroLegacy2({
+          required int cadenaId,
+          required DateTime fechaRecepcion,
+          required MoneyMedium medio,
+          int? cuentaDigitalId,
+        }) {
+          return _modificar(
+            'confirmar recepción de cadena',
+            () => _database.transaction(() async {
+              final chain = await (_database.select(
+                _database.cadenasAhorro,
+              )..where((item) => item.id.equals(cadenaId))).getSingleOrNull();
+              if (chain == null) throw StateError('La cadena ya no existe.');
+              if (chain.recibida) {
+                throw StateError('La recepción ya está confirmada.');
+              }
+              if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+                throw ArgumentError('Elige la cuenta donde recibir el dinero.');
+              }
+              await _validarCuentaDigital(medio, cuentaDigitalId);
+              final plan = calculateSavingsChainPlan(
+                firstPayment: chain.fechaPrimerAporte,
+                finalPayment: chain.fechaFinalizacion,
+                contribution: chain.valorAporte,
+              );
+              final ingresoId = await _insertarIngreso(
+                monto: plan.totalCommitted,
+                fecha: normalizeDate(fechaRecepcion),
+                descripcion: 'Dinero recibido: ${chain.nombre}',
+                tipo: cadenaAhorroIncomeType,
+                medio: medio,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await _guardarImpactoMovimiento(
+                origen: 'ingreso',
+                origenId: ingresoId,
+                medio: medio,
+                monto: plan.totalCommitted,
+                cuentaDigitalId: cuentaDigitalId,
+              );
+              await (_database.update(
+                _database.cadenasAhorro,
+              )..where((item) => item.id.equals(chain.id))).write(
+                CadenasAhorroCompanion(
+                  recibida: const Value(true),
+                  fechaRecepcionReal: Value(normalizeDate(fechaRecepcion)),
+                  ingresoRecepcionId: Value(ingresoId),
+                ),
+              );
+            }),
+          );
+        }
+
+        await (_database.delete(
+          _database.cadenasAhorro,
+        )..where((item) => item.id.equals(id))).go();
+      }),
+    );
+  }
+
+  Future<int> marcarAportesVencidosDeCadenaPagados({
+    required int cadenaId,
+  }) {
+    return _modificar(
+      'marcar aportes vencidos pagados',
+      () => _database.transaction(() async {
+        final pending = await (_database.select(
+          _database.aportesCadenaAhorro,
+        )..where(
+              (item) =>
+                  item.cadenaId.equals(cadenaId) &
+                  item.pagado.equals(false),
+            )
+          ..orderBy([(item) => OrderingTerm.asc(item.numero)]))
+            .get();
+        final today = normalizeDate(DateTime.now());
+        final due = pending
+            .where((item) => !item.fechaProgramada.isAfter(today))
+            .toList();
+        var registered = 0;
+        for (final payment in due) {
+          await (_database.update(_database.aportesCadenaAhorro)
+                ..where((item) => item.id.equals(payment.id)))
+              .write(
+                AportesCadenaAhorroCompanion(
+                  pagado: const Value(true),
+                  fechaPagado: Value(normalizeDate(payment.fechaProgramada)),
+                  gastoId: const Value.absent(),
+                ),
+              );
+          registered++;
+        }
+        return registered;
+      }),
+    );
+  }
+
+  Future<void> registrarAporteCadenaPagado({
+    required int aporteId,
+    required DateTime fechaPagado,
+    required MoneyMedium medio,
+    int? cuentaDigitalId,
+  }) {
+    return _modificar(
+      'registrar aporte de cadena pagado',
+      () => _database.transaction(() async {
+        final payment = await (_database.select(
+          _database.aportesCadenaAhorro,
+        )..where((item) => item.id.equals(aporteId))).getSingleOrNull();
+        if (payment == null) throw StateError('El aporte ya no existe.');
+        if (payment.pagado) {
+          throw StateError('Este aporte ya está registrado como pagado.');
+        }
+        if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+          throw ArgumentError('Elige la cuenta digital desde donde pagar.');
+        }
+        await _validarCuentaDigital(medio, cuentaDigitalId);
+        final reclassified = await _validarCanalDisponible(
+          medio: medio,
+          monto: payment.monto,
+          cuentaDigitalId: cuentaDigitalId,
+          allowUnclassifiedReclassification: true,
+        );
+        final gastoId = await _database
+            .into(_database.gastos)
+            .insert(
+              GastosCompanion.insert(
+                nombre: 'Aporte de cadena de ahorro #${payment.numero}',
+                monto: payment.monto,
+                categoria: cadenaAhorroCategory,
+                fecha: normalizeDate(fechaPagado),
+                nota: Value('Aporte #${payment.numero} de cadena de ahorro'),
+                medio: Value(medio.storageValue),
+                cuentaDigitalId: Value(cuentaDigitalId),
+              ),
+            );
+        await _guardarImpactoMovimiento(
+          origen: 'gasto',
+          origenId: gastoId,
+          medio: medio,
+          monto: -payment.monto,
+          reclassified: reclassified,
+          cuentaDigitalId: cuentaDigitalId,
+        );
+        await (_database.update(
+          _database.aportesCadenaAhorro,
+        )..where((item) => item.id.equals(payment.id))).write(
+          AportesCadenaAhorroCompanion(
+            pagado: const Value(true),
+            fechaPagado: Value(normalizeDate(fechaPagado)),
+            gastoId: Value(gastoId),
+          ),
+        );
+      }),
+    );
+  }
+
+  Future<void> corregirAporteCadenaPagado({
+    required int aporteId,
+    required DateTime fechaPagado,
+    required MoneyMedium medio,
+    int? cuentaDigitalId,
+  }) {
+    return _modificar(
+      'corregir aporte de cadena',
+      () => _database.transaction(() async {
+        final payment = await (_database.select(
+          _database.aportesCadenaAhorro,
+        )..where((item) => item.id.equals(aporteId))).getSingleOrNull();
+        if (payment == null || !payment.pagado || payment.gastoId == null) {
+          throw StateError('Este aporte no tiene un pago que corregir.');
+        }
+        final gastoId = payment.gastoId!;
+        if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+          throw ArgumentError('Elige la cuenta digital desde donde pagar.');
+        }
+        await _validarCuentaDigital(medio, cuentaDigitalId);
+        final reclassified = await _validarCanalDisponible(
+          medio: medio,
+          monto: payment.monto,
+          cuentaDigitalId: cuentaDigitalId,
+        );
+        await (_database.update(
+          _database.gastos,
+        )..where((item) => item.id.equals(gastoId))).write(
+          GastosCompanion(
+            fecha: Value(normalizeDate(fechaPagado)),
+            medio: Value(medio.storageValue),
+            cuentaDigitalId: Value(cuentaDigitalId),
+          ),
+        );
+        await _guardarImpactoMovimiento(
+          origen: 'gasto',
+          origenId: gastoId,
+          medio: medio,
+          monto: -payment.monto,
+          reclassified: reclassified,
+          cuentaDigitalId: cuentaDigitalId,
+        );
+        await (_database.update(
+          _database.aportesCadenaAhorro,
+        )..where((item) => item.id.equals(payment.id))).write(
+          AportesCadenaAhorroCompanion(
+            fechaPagado: Value(normalizeDate(fechaPagado)),
+          ),
+        );
+      }),
+    );
+  }
+
+  Future<void> confirmarRecepcionCadenaAhorro({
+    required int cadenaId,
+    required DateTime fechaRecepcion,
+    required MoneyMedium medio,
+    int? cuentaDigitalId,
+  }) {
+    return _modificar(
+      'confirmar recepción de cadena',
+      () => _database.transaction(() async {
+        final chain = await (_database.select(
+          _database.cadenasAhorro,
+        )..where((item) => item.id.equals(cadenaId))).getSingleOrNull();
+        if (chain == null) throw StateError('La cadena ya no existe.');
+        if (chain.recibida) {
+          throw StateError('La recepción ya está confirmada.');
+        }
+        if (medio == MoneyMedium.digital && cuentaDigitalId == null) {
+          throw ArgumentError('Elige la cuenta donde recibir el dinero.');
+        }
+        await _validarCuentaDigital(medio, cuentaDigitalId);
+        final plan = calculateSavingsChainPlan(
+          firstPayment: chain.fechaPrimerAporte,
+          finalPayment: chain.fechaFinalizacion,
+          contribution: chain.valorAporte,
+        );
+        final ingresoId = await _insertarIngreso(
+          monto: plan.totalCommitted,
+          fecha: normalizeDate(fechaRecepcion),
+          descripcion: 'Dinero recibido: ${chain.nombre}',
+          tipo: cadenaAhorroIncomeType,
+          medio: medio,
+          cuentaDigitalId: cuentaDigitalId,
+        );
+        await _guardarImpactoMovimiento(
+          origen: 'ingreso',
+          origenId: ingresoId,
+          medio: medio,
+          monto: plan.totalCommitted,
+          cuentaDigitalId: cuentaDigitalId,
+        );
+        await (_database.update(
+          _database.cadenasAhorro,
+        )..where((item) => item.id.equals(chain.id))).write(
+          CadenasAhorroCompanion(
+            recibida: const Value(true),
+            fechaRecepcionReal: Value(normalizeDate(fechaRecepcion)),
+            ingresoRecepcionId: Value(ingresoId),
+          ),
+        );
+      }),
+    );
+  }
 
   Future<int> crearEntidadCredito({
     required String nombre,
@@ -2415,14 +3243,14 @@ class DatabaseService {
   }
 
   Future<double> _calcularTotalAhorros() async {
-    final movimientos = await _database
-        .select(_database.movimientosAhorro)
-        .get();
-    return movimientos.fold<double>(0, (total, movimiento) {
-      return movimiento.tipo == aporteAhorro
-          ? total + movimiento.monto
-          : total - movimiento.monto;
-    });
+    final row = await _database
+        .customSelect(
+          "SELECT COALESCE(SUM(CASE WHEN tipo = '$aporteAhorro' "
+          'THEN monto ELSE -monto END), 0.0) AS total '
+          'FROM movimientos_ahorro',
+        )
+        .getSingle();
+    return row.read<double>('total');
   }
 
   Future<double> _calcularSaldoDisponible() async {
@@ -2430,68 +3258,49 @@ class DatabaseService {
   }
 
   Future<AvailableBalanceBreakdown> _calcularDesgloseSaldos() async {
-    final results = await Future.wait<Object>([
-      _database.select(_database.ingresos).get(),
-      _database.select(_database.gastos).get(),
-      _database.select(_database.pagosDeuda).get(),
-      _database.select(_database.movimientosPrestamo).get(),
-      _database.select(_database.movimientosAhorro).get(),
-      _database.select(_database.movimientosReservaGastoFuturo).get(),
-      _database.select(_database.comprasCredito).get(),
-    ]);
-    final ingresos = results[0] as List<Ingreso>;
-    final gastos = results[1] as List<Gasto>;
-    final pagos = results[2] as List<PagosDeudaData>;
-    final movimientosPrestamos = results[3] as List<MovimientosPrestamoData>;
-    final movimientos = results[4] as List<MovimientosAhorroData>;
-    final reservas = results[5] as List<MovimientosReservaGastoFuturoData>;
-    final creditExpenseIds = (results[6] as List<CompraCredito>)
-        .map((purchase) => purchase.gastoId)
-        .whereType<int>()
-        .toSet();
-
-    final totalIngresos = ingresos.fold<double>(
-      0,
-      (total, ingreso) => total + ingreso.monto,
-    );
-    final totalGastos = gastos
-        .where(
-          (gasto) =>
-              !creditExpenseIds.contains(gasto.id) && gasto.pagoDeudaId == null,
-        )
-        .fold<double>(0, (total, gasto) => total + gasto.monto);
-    final totalPagos = pagos.fold<double>(
-      0,
-      (total, pago) => total + pago.monto,
-    );
-    final impactoPrestamos = movimientosPrestamos.fold<double>(
-      0,
-      (total, movimiento) => movimiento.tipo == entregaPrestamo
-          ? total - movimiento.monto
-          : movimiento.tipo == devolucionPrestamo
-          ? total + movimiento.monto
-          : total,
-    );
-    final ahorroNeto = movimientos.fold<double>(0, (total, movimiento) {
-      return movimiento.tipo == aporteAhorro
-          ? total + movimiento.monto
-          : total - movimiento.monto;
-    });
-    final reservaNeta = reservas.fold<double>(
-      0,
-      (total, movement) => movement.tipo == reservaGastoFuturo
-          ? total + movement.monto
-          : movement.tipo == liberacionGastoFuturo
-          ? total - movement.monto
-          : total,
-    );
+    final totals = await _database.customSelect('''
+          SELECT
+            COALESCE((SELECT SUM(monto) FROM ingresos), 0.0) AS ingresos,
+            COALESCE((
+              SELECT SUM(gasto.monto)
+              FROM gastos AS gasto
+              WHERE gasto.pago_deuda_id IS NULL
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM compras_credito AS compra
+                  WHERE compra.gasto_id = gasto.id
+                )
+            ), 0.0) AS gastos,
+            COALESCE((SELECT SUM(monto) FROM pagos_deuda), 0.0) AS pagos,
+            COALESCE((
+              SELECT SUM(CASE tipo
+                WHEN '$entregaPrestamo' THEN -monto
+                WHEN '$devolucionPrestamo' THEN monto
+                ELSE 0
+              END)
+              FROM movimientos_prestamo
+            ), 0.0) AS prestamos,
+            COALESCE((
+              SELECT SUM(CASE WHEN tipo = '$aporteAhorro'
+                THEN monto ELSE -monto END)
+              FROM movimientos_ahorro
+            ), 0.0) AS ahorros,
+            COALESCE((
+              SELECT SUM(CASE tipo
+                WHEN '$reservaGastoFuturo' THEN monto
+                WHEN '$liberacionGastoFuturo' THEN -monto
+                ELSE 0
+              END)
+              FROM movimientos_reserva_gasto_futuro
+            ), 0.0) AS reservas
+        ''').getSingle();
     final total =
-        totalIngresos -
-        totalGastos -
-        totalPagos -
-        ahorroNeto +
-        impactoPrestamos -
-        reservaNeta;
+        totals.read<double>('ingresos') -
+        totals.read<double>('gastos') -
+        totals.read<double>('pagos') -
+        totals.read<double>('ahorros') +
+        totals.read<double>('prestamos') -
+        totals.read<double>('reservas');
 
     final assigned = await _calcularSaldoAsignado();
 
@@ -2635,15 +3444,20 @@ class DatabaseService {
   }
 
   Future<({double cash, double digital})> _calcularSaldoAsignado() async {
-    final events = await _database.select(_database.asignacionesDinero).get();
+    final events = await _database
+        .customSelect(
+          'SELECT medio, SUM(monto) AS balance '
+          'FROM asignaciones_dinero GROUP BY medio',
+        )
+        .get();
     var cash = 0.0;
     var digital = 0.0;
     for (final event in events) {
-      switch (MoneyMedium.fromStorage(event.medio)) {
+      switch (MoneyMedium.fromStorage(event.read<String>('medio'))) {
         case MoneyMedium.cash:
-          cash += event.monto;
+          cash += event.read<double>('balance');
         case MoneyMedium.digital:
-          digital += event.monto;
+          digital += event.read<double>('balance');
         case null:
           throw StateError('Hay una asignación con medio no válido.');
       }

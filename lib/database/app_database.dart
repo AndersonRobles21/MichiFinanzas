@@ -21,6 +21,68 @@ class Ingresos extends Table {
     #id,
     onDelete: KeyAction.setNull,
   )();
+
+}
+
+@DataClassName('CadenaAhorro')
+class CadenasAhorro extends Table {
+  IntColumn get id => integer().autoIncrement()();
+
+  TextColumn get nombre => text()();
+
+  RealColumn get valorAporte => real()();
+
+  DateTimeColumn get fechaPrimerAporte => dateTime()();
+
+  DateTimeColumn get fechaRecepcion => dateTime()();
+
+  DateTimeColumn get fechaFinalizacion => dateTime()();
+
+  TextColumn get notas => text().nullable()();
+
+  BoolColumn get pausada => boolean().withDefault(const Constant(false))();
+
+  BoolColumn get recibida => boolean().withDefault(const Constant(false))();
+
+  DateTimeColumn get fechaRecepcionReal => dateTime().nullable()();
+
+  IntColumn get ingresoRecepcionId => integer().nullable().references(
+    Ingresos,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
+}
+
+@DataClassName('AporteCadenaAhorro')
+class AportesCadenaAhorro extends Table {
+  IntColumn get id => integer().autoIncrement()();
+
+  IntColumn get cadenaId => integer().references(
+    CadenasAhorro,
+    #id,
+    onDelete: KeyAction.cascade,
+  )();
+
+  IntColumn get numero => integer()();
+
+  RealColumn get monto => real()();
+
+  DateTimeColumn get fechaProgramada => dateTime()();
+
+  BoolColumn get pagado => boolean().withDefault(const Constant(false))();
+
+  DateTimeColumn get fechaPagado => dateTime().nullable()();
+
+  IntColumn get gastoId => integer().nullable().unique().references(
+    Gastos,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
+
+  @override
+  List<Set<Column<Object>>> get uniqueKeys => [
+    {cadenaId, numero},
+  ];
 }
 
 class Gastos extends Table {
@@ -57,6 +119,7 @@ class Gastos extends Table {
     #id,
     onDelete: KeyAction.cascade,
   )();
+
 }
 
 class Deudas extends Table {
@@ -150,6 +213,12 @@ class MovimientosPrestamo extends Table {
   TextColumn get operationId => text().unique()();
 
   TextColumn get medio => text().nullable()();
+
+  IntColumn get cuentaDigitalId => integer().nullable().references(
+    CuentasDigitales,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
 }
 
 class GastosFuturos extends Table {
@@ -389,13 +458,15 @@ class CuotasCredito extends Table {
     HistorialCupoCredito,
     ComprasCredito,
     CuotasCredito,
+    CadenasAhorro,
+    AportesCadenaAhorro,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 18;
+  int get schemaVersion => 21;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -430,6 +501,15 @@ class AppDatabase extends _$AppDatabase {
       await customStatement(
         'CREATE INDEX compras_credito_deuda_id '
         'ON compras_credito (deuda_id)',
+      );
+      await customStatement(
+        'CREATE UNIQUE INDEX aportes_cadena_gasto_unique '
+        'ON aportes_cadena_ahorro (gasto_id) '
+        'WHERE gasto_id IS NOT NULL',
+      );
+      await customStatement(
+        'CREATE INDEX aportes_cadena_numero_idx '
+        'ON aportes_cadena_ahorro (cadena_id, numero)',
       );
     },
     onUpgrade: (migrator, from, to) async {
@@ -666,6 +746,26 @@ class AppDatabase extends _$AppDatabase {
         await customStatement(
           'CREATE UNIQUE INDEX IF NOT EXISTS gastos_pago_deuda_unique '
           'ON gastos (pago_deuda_id) WHERE pago_deuda_id IS NOT NULL',
+        );
+      }
+      if (from < 19) {
+        await migrator.createTable(cadenasAhorro);
+        await migrator.createTable(aportesCadenaAhorro);
+        await customStatement(
+          'CREATE UNIQUE INDEX IF NOT EXISTS aportes_cadena_gasto_unique '
+          'ON aportes_cadena_ahorro (gasto_id) WHERE gasto_id IS NOT NULL',
+        );
+      }
+      if (from < 20) {
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS aportes_cadena_numero_idx '
+          'ON aportes_cadena_ahorro (cadena_id, numero)',
+        );
+      }
+      if (from < 21) {
+        await migrator.addColumn(
+          movimientosPrestamo,
+          movimientosPrestamo.cuentaDigitalId,
         );
       }
     },

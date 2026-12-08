@@ -22,6 +22,7 @@ class MoneyMediumSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selectedValue = selected?.storageValue ?? '';
+    final compact = MediaQuery.sizeOf(context).width < 560;
     final options = <({String value, String label, Widget? icon})>[
       if (allowUnclassified)
         (value: '', label: 'Sin clasificar', icon: null),
@@ -41,45 +42,45 @@ class MoneyMediumSelector extends StatelessWidget {
       children: [
         Text(title, style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 8),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final value = selectedValue.isEmpty && !allowUnclassified
-                ? MoneyMedium.cash.storageValue
-                : selectedValue;
-            if (constraints.maxWidth >= 360) {
-              return SegmentedButton<String>(
-                showSelectedIcon: false,
-                segments: [
-                  for (final option in options)
-                    ButtonSegment<String>(
-                      value: option.value,
-                      icon: option.icon,
-                      label: Text(option.label),
-                    ),
-                ],
-                selected: {value},
-                onSelectionChanged: (values) {
-                  onChanged(MoneyMedium.fromStorage(values.single));
-                },
-              );
-            }
-            return Column(
-              children: [
-                for (var index = 0; index < options.length; index++) ...[
-                  if (index > 0) const SizedBox(height: 8),
-                  _MoneyMediumOption(
-                    label: options[index].label,
-                    icon: options[index].icon,
-                    selected: options[index].value == value,
-                    onTap: () => onChanged(
-                      MoneyMedium.fromStorage(options[index].value),
-                    ),
+        if (compact)
+          Column(
+            children: [
+              for (var index = 0; index < options.length; index++) ...[
+                if (index > 0) const SizedBox(height: 8),
+                _MoneyMediumOption(
+                  label: options[index].label,
+                  icon: options[index].icon,
+                  selected: options[index].value ==
+                      (selectedValue.isEmpty && !allowUnclassified
+                          ? MoneyMedium.cash.storageValue
+                          : selectedValue),
+                  onTap: () => onChanged(
+                    MoneyMedium.fromStorage(options[index].value),
                   ),
-                ],
+                ),
               ],
-            );
-          },
-        ),
+            ],
+          )
+        else
+          SegmentedButton<String>(
+            showSelectedIcon: false,
+            segments: [
+              for (final option in options)
+                ButtonSegment<String>(
+                  value: option.value,
+                  icon: option.icon,
+                  label: Text(option.label),
+                ),
+            ],
+            selected: {
+              selectedValue.isEmpty && !allowUnclassified
+                  ? MoneyMedium.cash.storageValue
+                  : selectedValue,
+            },
+            onSelectionChanged: (values) {
+              onChanged(MoneyMedium.fromStorage(values.single));
+            },
+          ),
       ],
     );
   }

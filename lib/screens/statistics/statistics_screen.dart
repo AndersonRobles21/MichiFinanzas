@@ -55,7 +55,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     _financialChanges = _databaseService.observarCambiosFinancieros().listen((
       _,
     ) {
-      if (!mounted) return;
+      if (!mounted || !widget.isActive) return;
       setState(() {
         _statisticsFuture = _loadData();
       });

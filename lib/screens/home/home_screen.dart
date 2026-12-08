@@ -69,7 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _financialChanges = _databaseService.observarCambiosFinancieros().listen((
       _,
     ) {
-      if (!mounted) return;
+      if (!mounted || !widget.isActive) return;
       setState(() {
         _dashboardFuture = _loadDashboard(_databaseService);
       });
@@ -272,7 +272,7 @@ class IncomesScreen extends StatefulWidget {
 class _IncomesScreenState extends State<IncomesScreen> {
   late final DatabaseService _databaseService;
   late final bool _ownsDatabaseService;
-  late Future<_IncomeHistoryData> _historyFuture;
+  Future<_IncomeHistoryData>? _historyFuture;
   late final StreamSubscription<void> _changes;
   bool _saving = false;
   late int _lastRegisterRequestId;
@@ -286,9 +286,9 @@ class _IncomesScreenState extends State<IncomesScreen> {
     _lastRegisterRequestId = widget.registerRequestId;
     final now = DateTime.now();
     _selectedMonth = DateTime(now.year, now.month);
-    _historyFuture = _load();
+    if (widget.isActive) _historyFuture = _load();
     _changes = _databaseService.observarCambiosFinancieros().listen((_) {
-      if (mounted) {
+      if (mounted && widget.isActive) {
         setState(() {
           _historyFuture = _load();
         });
@@ -308,7 +308,9 @@ class _IncomesScreenState extends State<IncomesScreen> {
         widget.registerRequestId != _lastRegisterRequestId) {
       _lastRegisterRequestId = widget.registerRequestId;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final data = await _historyFuture;
+        final future = _historyFuture ?? _load();
+        _historyFuture = future;
+        final data = await future;
         if (mounted) await _addIncome(data.accounts);
       });
     }

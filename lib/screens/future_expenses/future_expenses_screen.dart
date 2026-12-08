@@ -18,8 +18,13 @@ import '../../widgets/cat_illustration.dart';
 import '../../widgets/money_medium_selector.dart';
 
 class FutureExpensesScreen extends StatefulWidget {
-  const FutureExpensesScreen({super.key, this.databaseService});
+  const FutureExpensesScreen({
+    super.key,
+    this.isActive = true,
+    this.databaseService,
+  });
 
+  final bool isActive;
   final DatabaseService? databaseService;
 
   @override
@@ -41,26 +46,38 @@ class _FutureExpensesScreenState extends State<FutureExpensesScreen> {
     _databaseService = widget.databaseService ?? DatabaseService(AppDatabase());
     _dataFuture = _loadData();
     _changes = _databaseService.observarCambiosFinancieros().listen((_) {
-      if (mounted) {
-        setState(() {
-          _dataFuture = _loadData();
+      if (mounted && widget.isActive) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.isActive) {
+            setState(() {
+              _dataFuture = _loadData();
+            });
+          }
         });
       }
     });
   }
 
-  Future<_FutureExpensesData> _loadData() async {
-    AppSettings settings;
-    try {
-      settings = await const AppSettingsService().load();
-    } catch (error, stackTrace) {
-      logOperationFailure(
-        error,
-        stackTrace,
-        operation: 'cargar categorías para gastos futuros',
-      );
-      settings = AppSettings.defaults();
+  @override
+  void didUpdateWidget(covariant FutureExpensesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) {
+      _dataFuture = _loadData();
     }
+  }
+
+  Future<_FutureExpensesData> _loadData() async {
+    final settingsFuture = const AppSettingsService().load().then<AppSettings>(
+      (settings) => settings,
+      onError: (Object error, StackTrace stackTrace) {
+        logOperationFailure(
+          error,
+          stackTrace,
+          operation: 'cargar categorías para gastos futuros',
+        );
+        return AppSettings.defaults();
+      },
+    );
     final results = await runWithLoggedErrors(
       'cargar planes de gastos futuros',
       () => Future.wait<Object>([
@@ -68,14 +85,13 @@ class _FutureExpensesScreenState extends State<FutureExpensesScreen> {
         _databaseService.obtenerSaldoDisponible(),
       ]),
     );
+    final settings = await settingsFuture;
     return _FutureExpensesData(
       plans: results[0] as List<FutureExpenseSummary>,
       available: results[1] as double,
-      categories: AppSettingsService.normalizeCategories([
-        ...settings.expenseCategories,
-        for (final item in results[0] as List<FutureExpenseSummary>)
-          item.plan.category,
-      ]),
+      categories: AppSettingsService.selectableExpenseCategories(
+        settings.expenseCategories,
+      ),
     );
   }
 
@@ -675,39 +691,36 @@ class _FutureExpenseFormSheetState extends State<_FutureExpenseFormSheet> {
                   : null,
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    key: const ValueKey('future-expense-category'),
-                    isExpanded: true,
-                    initialValue: _category.isEmpty ? null : _category,
-                    decoration: const InputDecoration(labelText: 'Categoría'),
-                    items: [
-                      for (final category in {..._categories, _category})
-                        DropdownMenuItem(
-                          value: category,
-                          child: Text(
-                            category,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) setState(() => _category = value);
-                    },
-                    validator: (value) => value == null || value.trim().isEmpty
-                        ? 'Elige una categoría.'
-                        : null,
+            DropdownButtonFormField<String>(
+              key: const ValueKey('future-expense-category'),
+              isExpanded: true,
+              initialValue: _category.isEmpty ? null : _category,
+              decoration: const InputDecoration(labelText: 'Categoría'),
+              items: [
+                for (final category in {..._categories, _category})
+                  DropdownMenuItem(
+                    value: category,
+                    child: Text(
+                      category,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                IconButton(
-                  tooltip: 'Agregar categoría personalizada',
-                  onPressed: _addCategory,
-                  icon: const Icon(Icons.add_circle_outline_rounded),
-                ),
               ],
+              onChanged: (value) {
+                if (value != null) setState(() => _category = value);
+              },
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Elige una categoría.'
+                  : null,
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                key: const ValueKey('future-expense-add-category'),
+                onPressed: _addCategory,
+                icon: const Icon(Icons.add_circle_outline_rounded),
+                label: const Text('Agregar categoría'),
+              ),
             ),
             const SizedBox(height: 12),
             TextFormField(

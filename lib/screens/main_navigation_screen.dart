@@ -38,6 +38,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   late final DatabaseService _databaseService;
   late final bool _ownsDatabaseService;
   int _selectedIndex = 0;
+  final Set<int> _visitedDestinations = {0};
   int _movementTab = 0;
   int _expenseRegisterRequestId = 0;
   int _incomeRegisterRequestId = 0;
@@ -63,80 +64,131 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     return settings;
   }
 
+  Widget _screenIfVisited(int index, Widget screen) =>
+      _visitedDestinations.contains(index) ? screen : const SizedBox.shrink();
+
   List<Widget> get _screens => [
-    HomeScreen(
-      databaseService: _databaseService,
-      isActive: _selectedIndex == 0,
-      onViewStatistics: () => _selectDestination(8),
-      onViewCommitments: () => _selectDestination(2),
-      onViewFutureExpenses: () => _selectDestination(3),
-      onViewExpenses: () => _openMovements(0),
-      onViewIncomes: () => _openMovements(1),
-      onRegisterExpense: () => _openMovements(0, register: true),
-      onViewSubscriptions: () => _selectDestination(4),
-      onViewDebts: () => _selectDestination(6),
-      onViewSavings: () => _selectDestination(5),
-      onViewAccounts: () => _selectDestination(11),
-      onTransferMoney: _transferMoney,
+    _screenIfVisited(
+      0,
+      HomeScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 0,
+        onViewStatistics: () => _selectDestination(8),
+        onViewCommitments: () => _selectDestination(2),
+        onViewFutureExpenses: () => _selectDestination(3),
+        onViewExpenses: () => _openMovements(0),
+        onViewIncomes: () => _openMovements(1),
+        onRegisterExpense: () => _openMovements(0, register: true),
+        onViewSubscriptions: () => _selectDestination(4),
+        onViewDebts: () => _selectDestination(6),
+        onViewSavings: () => _selectDestination(5),
+        onViewAccounts: () => _selectDestination(11),
+        onTransferMoney: _transferMoney,
+      ),
     ),
-    MovementsScreen(
-      databaseService: _databaseService,
-      initialTab: _movementTab,
-      expenseRegisterRequestId: _expenseRegisterRequestId,
-      incomeRegisterRequestId: _incomeRegisterRequestId,
+    _screenIfVisited(
+      1,
+      MovementsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 1,
+        initialTab: _movementTab,
+        expenseRegisterRequestId: _expenseRegisterRequestId,
+        incomeRegisterRequestId: _incomeRegisterRequestId,
+      ),
     ),
-    CommitmentsHubScreen(
-      databaseService: _databaseService,
-      onSubscriptions: () => _selectDestination(4),
-      onFutureExpenses: () => _selectDestination(3),
-      onDebts: () => _selectDestination(6),
-      onCredits: () => _selectDestination(7),
+    _screenIfVisited(
+      2,
+      CommitmentsHubScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 2,
+        onSubscriptions: () => _selectDestination(4),
+        onFutureExpenses: () => _selectDestination(3),
+        onDebts: () => _selectDestination(6),
+        onCredits: () => _selectDestination(7),
+      ),
     ),
-    FutureExpensesScreen(databaseService: _databaseService),
-    SubscriptionsScreen(databaseService: _databaseService),
-    SavingsScreen(
-      databaseService: _databaseService,
-      isActive: _selectedIndex == 5,
+    _screenIfVisited(
+      3,
+      FutureExpensesScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 3,
+      ),
     ),
-    DebtsScreen(
-      databaseService: _databaseService,
-      isActive: _selectedIndex == 6,
-      creditEntityId: _creditDebtEntityId,
+    _screenIfVisited(
+      4,
+      SubscriptionsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 4,
+      ),
     ),
-    CreditsScreen(
-      databaseService: _databaseService,
-      onViewDebts: _viewCreditDebts,
+    _screenIfVisited(
+      5,
+      SavingsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 5,
+      ),
     ),
-    StatisticsScreen(
-      databaseService: _databaseService,
-      isActive: _selectedIndex == 8,
+    _screenIfVisited(
+      6,
+      DebtsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 6,
+        creditEntityId: _creditDebtEntityId,
+      ),
     ),
-    SettingsScreen(
-      databaseService: _databaseService,
-      isActive: _selectedIndex == 9,
-      onThemeModeChanged: widget.onThemeModeChanged,
-      onUserNameChanged: (name) => setState(() {
-        _userName = name;
-        _settingsFuture = const AppSettingsService().load();
-      }),
+    _screenIfVisited(
+      7,
+      CreditsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 7,
+        onViewDebts: _viewCreditDebts,
+      ),
     ),
-    MoreHubScreen(
-      databaseService: _databaseService,
-      onAccounts: () => _selectDestination(11),
-      onStatistics: () => _selectDestination(8),
-      onSavings: () => _selectDestination(5),
-      onSettings: () => _selectDestination(9),
+    _screenIfVisited(
+      8,
+      StatisticsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 8,
+      ),
     ),
-    AccountsScreen(
-      databaseService: _databaseService,
-      onTransfer: _transferMoney,
-      onSettings: () => _selectDestination(9),
+    _screenIfVisited(
+      9,
+      SettingsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 9,
+        onThemeModeChanged: widget.onThemeModeChanged,
+        onUserNameChanged: (name) => setState(() {
+          _userName = name;
+          _settingsFuture = const AppSettingsService().load();
+        }),
+      ),
+    ),
+    _screenIfVisited(
+      10,
+      MoreHubScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 10,
+        onAccounts: () => _selectDestination(11),
+        onStatistics: () => _selectDestination(8),
+        onSavings: () => _selectDestination(5),
+        onSettings: () => _selectDestination(9),
+      ),
+    ),
+    _screenIfVisited(
+      11,
+      AccountsScreen(
+        databaseService: _databaseService,
+        isActive: _selectedIndex == 11,
+        onTransfer: _transferMoney,
+        onSettings: () => _selectDestination(9),
+      ),
     ),
   ];
 
   void _selectDestination(int destination) {
     if (destination < 0 || destination > 11) return;
     setState(() {
+      _visitedDestinations.add(destination);
       _selectedIndex = destination;
       if (destination == 6) _creditDebtEntityId = null;
     });
@@ -144,6 +196,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   void _openMovements(int tab, {bool register = false}) {
     setState(() {
+      _visitedDestinations.add(1);
       _movementTab = tab;
       _selectedIndex = 1;
       if (register && tab == 0) _expenseRegisterRequestId++;
@@ -153,6 +206,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   void _viewCreditDebts(int entityId) {
     setState(() {
+      _visitedDestinations.add(6);
       _creditDebtEntityId = entityId;
       _selectedIndex = 6;
     });
@@ -379,9 +433,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     return 4;
   }
 
-  Future<void> _completeAccountSetup() async {
+  Future<void> _completeAccountSetup(List<String> categories) async {
     final settings = await const AppSettingsService().load();
-    final completedSettings = settings.copyWith(hasCompletedAccountSetup: true);
+    final completedSettings = settings.copyWith(
+      expenseCategories: categories,
+      hasCompletedAccountSetup: true,
+    );
     await const AppSettingsService().save(completedSettings);
     if (!mounted) return;
     setState(() {
@@ -479,7 +536,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                                     ),
                                     const Spacer(),
                                     const _OnboardingStep(
-                                      label: 'Paso 1 de 2',
+                                      label: 'Paso 1 de 3',
                                     ),
                                   ],
                                 ),

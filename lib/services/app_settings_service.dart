@@ -17,7 +17,7 @@ class AppSettings {
   factory AppSettings.defaults() {
     return const AppSettings(
       currencyCode: 'COP',
-      expenseCategories: AppSettingsService.defaultExpenseCategories,
+      expenseCategories: [],
       userName: '',
       hasCompletedAccountSetup: false,
       themeMode: 'light',
@@ -55,13 +55,20 @@ class AppSettings {
     'themeMode': themeMode,
   };
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) {
+  factory AppSettings.fromJson(
+    Map<String, dynamic> json, {
+    bool removeLegacyDefaults = true,
+  }) {
     final rawCategories = json['expenseCategories'];
     final categories = AppSettingsService.normalizeCategories(
       rawCategories is List
           ? rawCategories.whereType<String>()
-          : AppSettingsService.defaultExpenseCategories,
-    );
+          : const <String>[],
+    ).where(
+      (category) =>
+          !removeLegacyDefaults ||
+          !AppSettingsService.isLegacyDefaultCategory(category),
+    ).toList();
 
     return AppSettings(
       currencyCode: json['currencyCode'] is String
@@ -85,7 +92,9 @@ class AppSettings {
 class AppSettingsService {
   const AppSettingsService();
 
-  static const defaultExpenseCategories = [
+  static const defaultExpenseCategories = <String>[];
+
+  static const legacyDefaultExpenseCategories = {
     'Comidaaaa',
     'Comida para bichos',
     'Transportes',
@@ -94,8 +103,7 @@ class AppSettingsService {
     'Aceo Personal',
     'Resivos xd',
     'Otros',
-    subscriptionCategory,
-  ];
+  };
 
   static const subscriptionCategory = 'Suscripción';
 
@@ -137,6 +145,25 @@ class AppSettingsService {
     return _foodCategoryAliases[category.trim().toLowerCase()] ?? category;
   }
 
+  static bool isLegacyDefaultCategory(String category) {
+    final normalized = normalizeCategory(category).trim().toLowerCase();
+    return legacyDefaultExpenseCategories.any(
+      (item) => item.toLowerCase() == normalized,
+    );
+  }
+
+  static List<String> selectableExpenseCategories(
+    Iterable<String> categories,
+  ) {
+    return normalizeCategories(
+      categories.where(
+        (category) =>
+            category.trim().toLowerCase() !=
+            subscriptionCategory.toLowerCase(),
+      ),
+    );
+  }
+
   static List<String> normalizeCategories(Iterable<String> categories) {
     final normalized = <String>[];
     final seenFoodCategories = <String>{};
@@ -160,16 +187,23 @@ class AppSettingsService {
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('El archivo de ajustes no es válido.');
     }
-    final parsed = AppSettings.fromJson(decoded);
+    final legacyDefaultsRemoved = decoded['legacyDefaultsRemoved'] == true;
+    final parsed = AppSettings.fromJson(
+      decoded,
+      removeLegacyDefaults: !legacyDefaultsRemoved,
+    );
     final settings = parsed.copyWith(
       expenseCategories: _withRequiredCategories(parsed.expenseCategories),
     );
     final rawCategories = decoded['expenseCategories'];
-    if (rawCategories is List) {
-      final savedCategories = rawCategories.whereType<String>().toList();
-      if (!_sameCategories(savedCategories, settings.expenseCategories)) {
-        await save(settings);
-      }
+    final categoriesMatch =
+        rawCategories is List &&
+        _sameCategories(
+          rawCategories.whereType<String>().toList(),
+          settings.expenseCategories,
+        );
+    if (!legacyDefaultsRemoved || !categoriesMatch) {
+      await save(settings);
     }
     return settings;
   }
@@ -187,9 +221,9 @@ class AppSettingsService {
       expenseCategories: _withRequiredCategories(settings.expenseCategories),
       userName: userName,
     );
-    await settings_storage.writeSettings(
-      jsonEncode(normalizedSettings.toJson()),
-    );
+    final json = normalizedSettings.toJson()
+      ..['legacyDefaultsRemoved'] = true;
+    await settings_storage.writeSettings(jsonEncode(json));
   }
 
   Future<void> saveUserName(AppSettings settings, String userName) async {

@@ -3761,6 +3761,19 @@ class $MovimientosPrestamoTable extends MovimientosPrestamo
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _cuentaDigitalIdMeta =
+      const VerificationMeta('cuentaDigitalId');
+  @override
+  late final GeneratedColumn<int> cuentaDigitalId = GeneratedColumn<int>(
+    'cuenta_digital_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES cuentas_digitales (id) ON DELETE SET NULL',
+    ),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -3770,6 +3783,7 @@ class $MovimientosPrestamoTable extends MovimientosPrestamo
     fecha,
     operationId,
     medio,
+    cuentaDigitalId,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -3835,6 +3849,15 @@ class $MovimientosPrestamoTable extends MovimientosPrestamo
         medio.isAcceptableOrUnknown(data['medio']!, _medioMeta),
       );
     }
+    if (data.containsKey('cuenta_digital_id')) {
+      context.handle(
+        _cuentaDigitalIdMeta,
+        cuentaDigitalId.isAcceptableOrUnknown(
+          data['cuenta_digital_id']!,
+          _cuentaDigitalIdMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -3875,6 +3898,10 @@ class $MovimientosPrestamoTable extends MovimientosPrestamo
         DriftSqlType.string,
         data['${effectivePrefix}medio'],
       ),
+      cuentaDigitalId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}cuenta_digital_id'],
+      ),
     );
   }
 
@@ -3893,6 +3920,7 @@ class MovimientosPrestamoData extends DataClass
   final DateTime fecha;
   final String operationId;
   final String? medio;
+  final int? cuentaDigitalId;
   const MovimientosPrestamoData({
     required this.id,
     required this.prestamoId,
@@ -3901,6 +3929,7 @@ class MovimientosPrestamoData extends DataClass
     required this.fecha,
     required this.operationId,
     this.medio,
+    this.cuentaDigitalId,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -3913,6 +3942,9 @@ class MovimientosPrestamoData extends DataClass
     map['operation_id'] = Variable<String>(operationId);
     if (!nullToAbsent || medio != null) {
       map['medio'] = Variable<String>(medio);
+    }
+    if (!nullToAbsent || cuentaDigitalId != null) {
+      map['cuenta_digital_id'] = Variable<int>(cuentaDigitalId);
     }
     return map;
   }
@@ -3928,6 +3960,9 @@ class MovimientosPrestamoData extends DataClass
       medio: medio == null && nullToAbsent
           ? const Value.absent()
           : Value(medio),
+      cuentaDigitalId: cuentaDigitalId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(cuentaDigitalId),
     );
   }
 
@@ -3944,6 +3979,7 @@ class MovimientosPrestamoData extends DataClass
       fecha: serializer.fromJson<DateTime>(json['fecha']),
       operationId: serializer.fromJson<String>(json['operationId']),
       medio: serializer.fromJson<String?>(json['medio']),
+      cuentaDigitalId: serializer.fromJson<int?>(json['cuentaDigitalId']),
     );
   }
   @override
@@ -3957,6 +3993,7 @@ class MovimientosPrestamoData extends DataClass
       'fecha': serializer.toJson<DateTime>(fecha),
       'operationId': serializer.toJson<String>(operationId),
       'medio': serializer.toJson<String?>(medio),
+      'cuentaDigitalId': serializer.toJson<int?>(cuentaDigitalId),
     };
   }
 
@@ -3968,6 +4005,7 @@ class MovimientosPrestamoData extends DataClass
     DateTime? fecha,
     String? operationId,
     Value<String?> medio = const Value.absent(),
+    Value<int?> cuentaDigitalId = const Value.absent(),
   }) => MovimientosPrestamoData(
     id: id ?? this.id,
     prestamoId: prestamoId ?? this.prestamoId,
@@ -3976,6 +4014,9 @@ class MovimientosPrestamoData extends DataClass
     fecha: fecha ?? this.fecha,
     operationId: operationId ?? this.operationId,
     medio: medio.present ? medio.value : this.medio,
+    cuentaDigitalId: cuentaDigitalId.present
+        ? cuentaDigitalId.value
+        : this.cuentaDigitalId,
   );
   MovimientosPrestamoData copyWithCompanion(MovimientosPrestamoCompanion data) {
     return MovimientosPrestamoData(
@@ -3990,6 +4031,9 @@ class MovimientosPrestamoData extends DataClass
           ? data.operationId.value
           : this.operationId,
       medio: data.medio.present ? data.medio.value : this.medio,
+      cuentaDigitalId: data.cuentaDigitalId.present
+          ? data.cuentaDigitalId.value
+          : this.cuentaDigitalId,
     );
   }
 
@@ -4002,14 +4046,24 @@ class MovimientosPrestamoData extends DataClass
           ..write('monto: $monto, ')
           ..write('fecha: $fecha, ')
           ..write('operationId: $operationId, ')
-          ..write('medio: $medio')
+          ..write('medio: $medio, ')
+          ..write('cuentaDigitalId: $cuentaDigitalId')
           ..write(')'))
         .toString();
   }
 
   @override
   int get hashCode =>
-      Object.hash(id, prestamoId, tipo, monto, fecha, operationId, medio);
+      Object.hash(
+        id,
+        prestamoId,
+        tipo,
+        monto,
+        fecha,
+        operationId,
+        medio,
+        cuentaDigitalId,
+      );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -4020,7 +4074,8 @@ class MovimientosPrestamoData extends DataClass
           other.monto == this.monto &&
           other.fecha == this.fecha &&
           other.operationId == this.operationId &&
-          other.medio == this.medio);
+          other.medio == this.medio &&
+          other.cuentaDigitalId == this.cuentaDigitalId);
 }
 
 class MovimientosPrestamoCompanion
@@ -4032,6 +4087,7 @@ class MovimientosPrestamoCompanion
   final Value<DateTime> fecha;
   final Value<String> operationId;
   final Value<String?> medio;
+  final Value<int?> cuentaDigitalId;
   const MovimientosPrestamoCompanion({
     this.id = const Value.absent(),
     this.prestamoId = const Value.absent(),
@@ -4040,6 +4096,7 @@ class MovimientosPrestamoCompanion
     this.fecha = const Value.absent(),
     this.operationId = const Value.absent(),
     this.medio = const Value.absent(),
+    this.cuentaDigitalId = const Value.absent(),
   });
   MovimientosPrestamoCompanion.insert({
     this.id = const Value.absent(),
@@ -4049,6 +4106,7 @@ class MovimientosPrestamoCompanion
     required DateTime fecha,
     required String operationId,
     this.medio = const Value.absent(),
+    this.cuentaDigitalId = const Value.absent(),
   }) : prestamoId = Value(prestamoId),
        tipo = Value(tipo),
        monto = Value(monto),
@@ -4062,6 +4120,7 @@ class MovimientosPrestamoCompanion
     Expression<DateTime>? fecha,
     Expression<String>? operationId,
     Expression<String>? medio,
+    Expression<int>? cuentaDigitalId,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -4071,6 +4130,7 @@ class MovimientosPrestamoCompanion
       if (fecha != null) 'fecha': fecha,
       if (operationId != null) 'operation_id': operationId,
       if (medio != null) 'medio': medio,
+      if (cuentaDigitalId != null) 'cuenta_digital_id': cuentaDigitalId,
     });
   }
 
@@ -4082,6 +4142,7 @@ class MovimientosPrestamoCompanion
     Value<DateTime>? fecha,
     Value<String>? operationId,
     Value<String?>? medio,
+    Value<int?>? cuentaDigitalId,
   }) {
     return MovimientosPrestamoCompanion(
       id: id ?? this.id,
@@ -4091,6 +4152,7 @@ class MovimientosPrestamoCompanion
       fecha: fecha ?? this.fecha,
       operationId: operationId ?? this.operationId,
       medio: medio ?? this.medio,
+      cuentaDigitalId: cuentaDigitalId ?? this.cuentaDigitalId,
     );
   }
 
@@ -4118,6 +4180,9 @@ class MovimientosPrestamoCompanion
     if (medio.present) {
       map['medio'] = Variable<String>(medio.value);
     }
+    if (cuentaDigitalId.present) {
+      map['cuenta_digital_id'] = Variable<int>(cuentaDigitalId.value);
+    }
     return map;
   }
 
@@ -4130,7 +4195,8 @@ class MovimientosPrestamoCompanion
           ..write('monto: $monto, ')
           ..write('fecha: $fecha, ')
           ..write('operationId: $operationId, ')
-          ..write('medio: $medio')
+          ..write('medio: $medio, ')
+          ..write('cuentaDigitalId: $cuentaDigitalId')
           ..write(')'))
         .toString();
   }
@@ -8310,6 +8376,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $HistorialCupoCreditoTable(this);
   late final $ComprasCreditoTable comprasCredito = $ComprasCreditoTable(this);
   late final $CuotasCreditoTable cuotasCredito = $CuotasCreditoTable(this);
+  late final $CadenasAhorroTable cadenasAhorro = $CadenasAhorroTable(this);
+  late final $AportesCadenaAhorroTable aportesCadenaAhorro =
+      $AportesCadenaAhorroTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -8333,6 +8402,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     historialCupoCredito,
     comprasCredito,
     cuotasCredito,
+    cadenasAhorro,
+    aportesCadenaAhorro,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -12912,6 +12983,11 @@ class $$MovimientosPrestamoTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<int> get cuentaDigitalId => $composableBuilder(
+    column: $table.cuentaDigitalId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   $$PrestamosTercerosTableFilterComposer get prestamoId {
     final $$PrestamosTercerosTableFilterComposer composer = $composerBuilder(
       composer: this,
@@ -12975,6 +13051,11 @@ class $$MovimientosPrestamoTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get cuentaDigitalId => $composableBuilder(
+    column: $table.cuentaDigitalId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$PrestamosTercerosTableOrderingComposer get prestamoId {
     final $$PrestamosTercerosTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -13027,6 +13108,11 @@ class $$MovimientosPrestamoTableAnnotationComposer
 
   GeneratedColumn<String> get medio =>
       $composableBuilder(column: $table.medio, builder: (column) => column);
+
+  GeneratedColumn<int> get cuentaDigitalId => $composableBuilder(
+    column: $table.cuentaDigitalId,
+    builder: (column) => column,
+  );
 
   $$PrestamosTercerosTableAnnotationComposer get prestamoId {
     final $$PrestamosTercerosTableAnnotationComposer composer =
@@ -13096,6 +13182,7 @@ class $$MovimientosPrestamoTableTableManager
                 Value<DateTime> fecha = const Value.absent(),
                 Value<String> operationId = const Value.absent(),
                 Value<String?> medio = const Value.absent(),
+                Value<int?> cuentaDigitalId = const Value.absent(),
               }) => MovimientosPrestamoCompanion(
                 id: id,
                 prestamoId: prestamoId,
@@ -13104,6 +13191,7 @@ class $$MovimientosPrestamoTableTableManager
                 fecha: fecha,
                 operationId: operationId,
                 medio: medio,
+                cuentaDigitalId: cuentaDigitalId,
               ),
           createCompanionCallback:
               ({
@@ -13114,6 +13202,7 @@ class $$MovimientosPrestamoTableTableManager
                 required DateTime fecha,
                 required String operationId,
                 Value<String?> medio = const Value.absent(),
+                Value<int?> cuentaDigitalId = const Value.absent(),
               }) => MovimientosPrestamoCompanion.insert(
                 id: id,
                 prestamoId: prestamoId,
@@ -13122,6 +13211,7 @@ class $$MovimientosPrestamoTableTableManager
                 fecha: fecha,
                 operationId: operationId,
                 medio: medio,
+                cuentaDigitalId: cuentaDigitalId,
               ),
           withReferenceMapper: (p0) => p0
               .map(
@@ -17107,4 +17197,550 @@ class $AppDatabaseManager {
       $$ComprasCreditoTableTableManager(_db, _db.comprasCredito);
   $$CuotasCreditoTableTableManager get cuotasCredito =>
       $$CuotasCreditoTableTableManager(_db, _db.cuotasCredito);
+}
+
+class $CadenasAhorroTable extends CadenasAhorro
+    with TableInfo<$CadenasAhorroTable, CadenaAhorro> {
+  $CadenasAhorroTable(this.attachedDatabase, [this._alias]);
+  final String? _alias;
+  @override
+  final GeneratedDatabase attachedDatabase;
+
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  late final GeneratedColumn<String> nombre = GeneratedColumn<String>(
+    'nombre',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  late final GeneratedColumn<double> valorAporte = GeneratedColumn<double>(
+    'valor_aporte',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  late final GeneratedColumn<DateTime> fechaPrimerAporte =
+      GeneratedColumn<DateTime>(
+        'fecha_primer_aporte',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  late final GeneratedColumn<DateTime> fechaRecepcion =
+      GeneratedColumn<DateTime>(
+        'fecha_recepcion',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  late final GeneratedColumn<DateTime> fechaFinalizacion =
+      GeneratedColumn<DateTime>(
+        'fecha_finalizacion',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  late final GeneratedColumn<String> notas = GeneratedColumn<String>(
+    'notas',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  late final GeneratedColumn<bool> pausada = GeneratedColumn<bool>(
+    'pausada',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('DEFAULT 0'),
+  );
+  late final GeneratedColumn<bool> recibida = GeneratedColumn<bool>(
+    'recibida',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('DEFAULT 0'),
+  );
+  late final GeneratedColumn<DateTime> fechaRecepcionReal =
+      GeneratedColumn<DateTime>(
+        'fecha_recepcion_real',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  late final GeneratedColumn<int> ingresoRecepcionId = GeneratedColumn<int>(
+    'ingreso_recepcion_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    nombre,
+    valorAporte,
+    fechaPrimerAporte,
+    fechaRecepcion,
+    fechaFinalizacion,
+    notas,
+    pausada,
+    recibida,
+    fechaRecepcionReal,
+    ingresoRecepcionId,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => 'cadenas_ahorro';
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CadenaAhorro> instance, {
+    bool isInserting = false,
+  }) => VerificationContext();
+  @override
+  CadenaAhorro map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final p = tablePrefix == null ? '' : '$tablePrefix.';
+    return CadenaAhorro(
+      id: attachedDatabase.typeMapping.read(DriftSqlType.int, data['${p}id'])!,
+      nombre: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${p}nombre'],
+      )!,
+      valorAporte: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${p}valor_aporte'],
+      )!,
+      fechaPrimerAporte: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${p}fecha_primer_aporte'],
+      )!,
+      fechaRecepcion: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${p}fecha_recepcion'],
+      )!,
+      fechaFinalizacion: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${p}fecha_finalizacion'],
+      )!,
+      notas: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${p}notas'],
+      ),
+      pausada: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${p}pausada'],
+      )!,
+      recibida: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${p}recibida'],
+      )!,
+      fechaRecepcionReal: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${p}fecha_recepcion_real'],
+      ),
+      ingresoRecepcionId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${p}ingreso_recepcion_id'],
+      ),
+    );
+  }
+
+  @override
+  $CadenasAhorroTable createAlias(String alias) =>
+      $CadenasAhorroTable(attachedDatabase, alias);
+}
+
+class $AportesCadenaAhorroTable extends AportesCadenaAhorro
+    with TableInfo<$AportesCadenaAhorroTable, AporteCadenaAhorro> {
+  $AportesCadenaAhorroTable(this.attachedDatabase, [this._alias]);
+  final String? _alias;
+  @override
+  final GeneratedDatabase attachedDatabase;
+
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  late final GeneratedColumn<int> cadenaId = GeneratedColumn<int>(
+    'cadena_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  late final GeneratedColumn<int> numero = GeneratedColumn<int>(
+    'numero',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  late final GeneratedColumn<double> monto = GeneratedColumn<double>(
+    'monto',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  late final GeneratedColumn<DateTime> fechaProgramada =
+      GeneratedColumn<DateTime>(
+        'fecha_programada',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  late final GeneratedColumn<bool> pagado = GeneratedColumn<bool>(
+    'pagado',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('DEFAULT 0'),
+  );
+  late final GeneratedColumn<DateTime> fechaPagado = GeneratedColumn<DateTime>(
+    'fecha_pagado',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
+  late final GeneratedColumn<int> gastoId = GeneratedColumn<int>(
+    'gasto_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    cadenaId,
+    numero,
+    monto,
+    fechaProgramada,
+    pagado,
+    fechaPagado,
+    gastoId,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => 'aportes_cadena_ahorro';
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<AporteCadenaAhorro> instance, {
+    bool isInserting = false,
+  }) => VerificationContext();
+  @override
+  AporteCadenaAhorro map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final p = tablePrefix == null ? '' : '$tablePrefix.';
+    return AporteCadenaAhorro(
+      id: attachedDatabase.typeMapping.read(DriftSqlType.int, data['${p}id'])!,
+      cadenaId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${p}cadena_id'],
+      )!,
+      numero: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${p}numero'],
+      )!,
+      monto: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${p}monto'],
+      )!,
+      fechaProgramada: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${p}fecha_programada'],
+      )!,
+      pagado: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${p}pagado'],
+      )!,
+      fechaPagado: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${p}fecha_pagado'],
+      ),
+      gastoId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${p}gasto_id'],
+      ),
+    );
+  }
+
+  @override
+  $AportesCadenaAhorroTable createAlias(String alias) =>
+      $AportesCadenaAhorroTable(attachedDatabase, alias);
+}
+
+class CadenaAhorro extends DataClass implements Insertable<CadenaAhorro> {
+  const CadenaAhorro({
+    required this.id,
+    required this.nombre,
+    required this.valorAporte,
+    required this.fechaPrimerAporte,
+    required this.fechaRecepcion,
+    required this.fechaFinalizacion,
+    this.notas,
+    required this.pausada,
+    required this.recibida,
+    this.fechaRecepcionReal,
+    this.ingresoRecepcionId,
+  });
+  final int id;
+  final String nombre;
+  final double valorAporte;
+  final DateTime fechaPrimerAporte;
+  final DateTime fechaRecepcion;
+  final DateTime fechaFinalizacion;
+  final String? notas;
+  final bool pausada;
+  final bool recibida;
+  final DateTime? fechaRecepcionReal;
+  final int? ingresoRecepcionId;
+
+  @override
+  Map<String, Expression<Object>> toColumns(bool nullToAbsent) => {
+    'id': Variable<int>(id),
+    'nombre': Variable<String>(nombre),
+    'valor_aporte': Variable<double>(valorAporte),
+    'fecha_primer_aporte': Variable<DateTime>(fechaPrimerAporte),
+    'fecha_recepcion': Variable<DateTime>(fechaRecepcion),
+    'fecha_finalizacion': Variable<DateTime>(fechaFinalizacion),
+    if (notas != null) 'notas': Variable<String>(notas!),
+    'pausada': Variable<bool>(pausada),
+    'recibida': Variable<bool>(recibida),
+    if (fechaRecepcionReal != null)
+      'fecha_recepcion_real': Variable<DateTime>(fechaRecepcionReal!),
+    if (ingresoRecepcionId != null)
+      'ingreso_recepcion_id': Variable<int>(ingresoRecepcionId!),
+  };
+
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'nombre': serializer.toJson<String>(nombre),
+      'valorAporte': serializer.toJson<double>(valorAporte),
+      'fechaPrimerAporte': serializer.toJson<DateTime>(fechaPrimerAporte),
+      'fechaRecepcion': serializer.toJson<DateTime>(fechaRecepcion),
+      'fechaFinalizacion': serializer.toJson<DateTime>(fechaFinalizacion),
+      'notas': serializer.toJson<String?>(notas),
+      'pausada': serializer.toJson<bool>(pausada),
+      'recibida': serializer.toJson<bool>(recibida),
+      'fechaRecepcionReal': serializer.toJson<DateTime?>(fechaRecepcionReal),
+      'ingresoRecepcionId': serializer.toJson<int?>(ingresoRecepcionId),
+    };
+  }
+}
+
+class CadenasAhorroCompanion extends UpdateCompanion<CadenaAhorro> {
+  CadenasAhorroCompanion({
+    this.id = const Value.absent(),
+    this.nombre = const Value.absent(),
+    this.valorAporte = const Value.absent(),
+    this.fechaPrimerAporte = const Value.absent(),
+    this.fechaRecepcion = const Value.absent(),
+    this.fechaFinalizacion = const Value.absent(),
+    this.notas = const Value.absent(),
+    this.pausada = const Value.absent(),
+    this.recibida = const Value.absent(),
+    this.fechaRecepcionReal = const Value.absent(),
+    this.ingresoRecepcionId = const Value.absent(),
+  });
+  CadenasAhorroCompanion.insert({
+    this.id = const Value.absent(),
+    required String nombre,
+    required double valorAporte,
+    required DateTime fechaPrimerAporte,
+    required DateTime fechaRecepcion,
+    required DateTime fechaFinalizacion,
+    this.notas = const Value.absent(),
+    this.pausada = const Value.absent(),
+    this.recibida = const Value.absent(),
+    this.fechaRecepcionReal = const Value.absent(),
+    this.ingresoRecepcionId = const Value.absent(),
+  }) : nombre = Value(nombre),
+       valorAporte = Value(valorAporte),
+       fechaPrimerAporte = Value(fechaPrimerAporte),
+       fechaRecepcion = Value(fechaRecepcion),
+       fechaFinalizacion = Value(fechaFinalizacion);
+
+  final Value<int> id;
+  final Value<String> nombre;
+  final Value<double> valorAporte;
+  final Value<DateTime> fechaPrimerAporte;
+  final Value<DateTime> fechaRecepcion;
+  final Value<DateTime> fechaFinalizacion;
+  final Value<String?> notas;
+  final Value<bool> pausada;
+  final Value<bool> recibida;
+  final Value<DateTime?> fechaRecepcionReal;
+  final Value<int?> ingresoRecepcionId;
+
+  @override
+  Map<String, Expression<Object>> toColumns(bool nullToAbsent) => {
+    if (id.present) 'id': Variable<int>(id.value),
+    if (nombre.present) 'nombre': Variable<String>(nombre.value),
+    if (valorAporte.present)
+      'valor_aporte': Variable<double>(valorAporte.value),
+    if (fechaPrimerAporte.present)
+      'fecha_primer_aporte': Variable<DateTime>(fechaPrimerAporte.value),
+    if (fechaRecepcion.present)
+      'fecha_recepcion': Variable<DateTime>(fechaRecepcion.value),
+    if (fechaFinalizacion.present)
+      'fecha_finalizacion': Variable<DateTime>(fechaFinalizacion.value),
+    if (notas.present)
+      'notas': notas.value == null
+          ? const CustomExpression<Object>('NULL')
+          : Variable<String>(notas.value!),
+    if (pausada.present) 'pausada': Variable<bool>(pausada.value),
+    if (recibida.present) 'recibida': Variable<bool>(recibida.value),
+    if (fechaRecepcionReal.present)
+      'fecha_recepcion_real': fechaRecepcionReal.value == null
+          ? const CustomExpression<Object>('NULL')
+          : Variable<DateTime>(fechaRecepcionReal.value!),
+    if (ingresoRecepcionId.present)
+      'ingreso_recepcion_id': ingresoRecepcionId.value == null
+          ? const CustomExpression<Object>('NULL')
+          : Variable<int>(ingresoRecepcionId.value!),
+  };
+}
+
+class AporteCadenaAhorro extends DataClass
+    implements Insertable<AporteCadenaAhorro> {
+  const AporteCadenaAhorro({
+    required this.id,
+    required this.cadenaId,
+    required this.numero,
+    required this.monto,
+    required this.fechaProgramada,
+    required this.pagado,
+    this.fechaPagado,
+    this.gastoId,
+  });
+  final int id;
+  final int cadenaId;
+  final int numero;
+  final double monto;
+  final DateTime fechaProgramada;
+  final bool pagado;
+  final DateTime? fechaPagado;
+  final int? gastoId;
+
+  @override
+  Map<String, Expression<Object>> toColumns(bool nullToAbsent) => {
+    'id': Variable<int>(id),
+    'cadena_id': Variable<int>(cadenaId),
+    'numero': Variable<int>(numero),
+    'monto': Variable<double>(monto),
+    'fecha_programada': Variable<DateTime>(fechaProgramada),
+    'pagado': Variable<bool>(pagado),
+    if (fechaPagado != null) 'fecha_pagado': Variable<DateTime>(fechaPagado!),
+    if (gastoId != null) 'gasto_id': Variable<int>(gastoId!),
+  };
+
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'cadenaId': serializer.toJson<int>(cadenaId),
+      'numero': serializer.toJson<int>(numero),
+      'monto': serializer.toJson<double>(monto),
+      'fechaProgramada': serializer.toJson<DateTime>(fechaProgramada),
+      'pagado': serializer.toJson<bool>(pagado),
+      'fechaPagado': serializer.toJson<DateTime?>(fechaPagado),
+      'gastoId': serializer.toJson<int?>(gastoId),
+    };
+  }
+}
+
+class AportesCadenaAhorroCompanion extends UpdateCompanion<AporteCadenaAhorro> {
+  AportesCadenaAhorroCompanion({
+    this.id = const Value.absent(),
+    this.cadenaId = const Value.absent(),
+    this.numero = const Value.absent(),
+    this.monto = const Value.absent(),
+    this.fechaProgramada = const Value.absent(),
+    this.pagado = const Value.absent(),
+    this.fechaPagado = const Value.absent(),
+    this.gastoId = const Value.absent(),
+  });
+  AportesCadenaAhorroCompanion.insert({
+    this.id = const Value.absent(),
+    required int cadenaId,
+    required int numero,
+    required double monto,
+    required DateTime fechaProgramada,
+    this.pagado = const Value.absent(),
+    this.fechaPagado = const Value.absent(),
+    this.gastoId = const Value.absent(),
+  }) : cadenaId = Value(cadenaId),
+       numero = Value(numero),
+       monto = Value(monto),
+       fechaProgramada = Value(fechaProgramada);
+
+  final Value<int> id;
+  final Value<int> cadenaId;
+  final Value<int> numero;
+  final Value<double> monto;
+  final Value<DateTime> fechaProgramada;
+  final Value<bool> pagado;
+  final Value<DateTime?> fechaPagado;
+  final Value<int?> gastoId;
+
+  @override
+  Map<String, Expression<Object>> toColumns(bool nullToAbsent) => {
+    if (id.present) 'id': Variable<int>(id.value),
+    if (cadenaId.present) 'cadena_id': Variable<int>(cadenaId.value),
+    if (numero.present) 'numero': Variable<int>(numero.value),
+    if (monto.present) 'monto': Variable<double>(monto.value),
+    if (fechaProgramada.present)
+      'fecha_programada': Variable<DateTime>(fechaProgramada.value),
+    if (pagado.present) 'pagado': Variable<bool>(pagado.value),
+    if (fechaPagado.present)
+      'fecha_pagado': fechaPagado.value == null
+          ? const CustomExpression<Object>('NULL')
+          : Variable<DateTime>(fechaPagado.value!),
+    if (gastoId.present)
+      'gasto_id': gastoId.value == null
+          ? const CustomExpression<Object>('NULL')
+          : Variable<int>(gastoId.value!),
+  };
 }
